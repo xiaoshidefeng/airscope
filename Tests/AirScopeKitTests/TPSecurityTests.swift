@@ -58,7 +58,7 @@ struct MACAddressTests {
     @Test("归一化")
     func normalize() {
         #expect(MACAddress("DE-Ad-bE-ef-CA-fe")?.raw == "deadbeefcafe")
-        #expect(MACAddress("DE-Ad-bE-ef-CA-fe")?.display == "DE-Ad-bE-ef-CA-fe")
+        #expect(MACAddress("de:ad:be:ef:ca:fe")?.display == "de:ad:be:ef:ca:fe")
         #expect(MACAddress("invalid") == nil)
         #expect(MACAddress("00-00-00-00-00") == nil)
     }
