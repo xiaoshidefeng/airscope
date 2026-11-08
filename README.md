@@ -72,3 +72,7 @@ Resources/logo.png          仅打包脚本使用（生成 AppIcon.icns），不
 - 仅向用户配置的路由器地址发送请求；所有数据请求为只读 `get`
 - 修改 WiFi、重启、禁用设备等管理操作不在本应用能力范围内（协议层也未实现）
 - 请勿将 `docs/tplink/sample-responses/raw/`（含真实 MAC/IP）提交或分享
+
+## 许可证
+
+[MIT](LICENSE)
