@@ -1,4 +1,5 @@
 import SwiftUI
+import ServiceManagement
 import AirScopeKit
 
 /// 设置页：路由器连接（密码入 Keychain）+ 轮询 + 数据源。
@@ -14,6 +15,7 @@ struct SettingsView: View {
     // 会等待用户授权 UI，LSUIElement 启动期没有 UI → 主线程死锁（启动卡死）。
     @State private var hasStoredPassword = false
     @State private var statusMessage: String?
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
         Form {
@@ -90,6 +92,23 @@ struct SettingsView: View {
                 Text("上次同步：\(model.lastSync.map { $0.formatted(.dateTime.hour().minute().second()) } ?? "—")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            Section("通用") {
+                Toggle("登录时启动 AirScope", isOn: $launchAtLogin)
+                    .onChange(of: launchAtLogin) { _, enabled in
+                        do {
+                            if enabled {
+                                try SMAppService.mainApp.register()
+                            } else {
+                                try SMAppService.mainApp.unregister()
+                            }
+                        } catch {
+                            // 注册失败（如 swift run 的裸二进制无 bundle）回弹到真实状态
+                            launchAtLogin = SMAppService.mainApp.status == .enabled
+                            statusMessage = "开机自启设置失败：\(error.localizedDescription)"
+                        }
+                    }
             }
 
             Section("开发者") {

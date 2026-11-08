@@ -213,7 +213,7 @@ struct AlertsView: View {
                     Image(systemName: event.icon)
                         .foregroundStyle(event.kind == .deviceOnline || event.kind == .wanUp ? Theme.online : .orange)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("\(event.kind.rawValue) · \(event.deviceName)")
+                        Text("\(event.kind.label) · \(event.deviceName)")
                             .font(.callout)
                             .foregroundStyle(.primary)
                         Text(event.at.formatted(.dateTime.month().day().hour().minute().second()))

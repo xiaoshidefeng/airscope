@@ -21,9 +21,14 @@ struct RootView: View {
                     }
                 }
                 Section {
-                    NavigationLink(value: AppPage.settings) {
-                        Label(AppPage.settings.label, systemImage: AppPage.settings.symbol)
+                    // 设置统一走独立 Settings 窗口（带窗口尺寸/生命周期），不在详情区内嵌
+                    Button {
+                        NSApp.activate(ignoringOtherApps: true)
+                        openSettingsAction()
+                    } label: {
+                        Label("设置", systemImage: "gearshape")
                     }
+                    .buttonStyle(.plain)
                 }
             }
             .listStyle(.sidebar)
@@ -36,7 +41,6 @@ struct RootView: View {
             case .wifi: WiFiView()
             case .alerts: AlertsView()
             case .diagnostics: DiagnosticsView()
-            case .settings: SettingsView()
             }
         }
         .task {

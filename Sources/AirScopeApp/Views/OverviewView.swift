@@ -53,6 +53,13 @@ struct OverviewView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    // 连不上时给到真实原因（超时/拒绝/密码错），不再只有笼统的"无法连接"
+                    if let err = model.lastPollError, !model.connectionState.isLive {
+                        Text(err)
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                    }
                     if let uptime = model.status.uptimeSeconds {
                         Text("路由器已运行 \(Duration.seconds(uptime).formatted(.units(width: .narrow)))")
                             .font(.caption2)
@@ -145,7 +152,7 @@ struct OverviewView: View {
         let row = HStack(spacing: 8) {
             Image(systemName: event.icon)
                 .foregroundStyle(event.kind == .deviceOnline || event.kind == .wanUp ? Theme.online : .orange)
-            Text(event.kind.rawValue + " · " + event.deviceName)
+            Text(event.kind.label + " · " + event.deviceName)
                 .font(.callout)
                 .lineLimit(1)
             Spacer()

@@ -114,6 +114,14 @@ struct MenuPopover: View {
                     Text("设置")
                 }
                 .buttonStyle(.borderless)
+                // 常驻菜单栏应用必须有可发现的退出入口
+                Button {
+                    NSApp.terminate(nil)
+                } label: {
+                    Label("退出", systemImage: "power")
+                        .labelStyle(.titleOnly)
+                }
+                .buttonStyle(.borderless)
             }
             .font(.callout)
         }

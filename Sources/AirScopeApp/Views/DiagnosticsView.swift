@@ -254,7 +254,7 @@ struct DiagnosticsView: View {
                             .foregroundStyle(.orange)
                     }
                 } else if model.latency.samples.isEmpty {
-                    Text("探测中…（每 5 秒对路由器 80 端口做一次 TCP 连接）")
+                    Text("探测中…（每 5 秒向路由器管理口发一次 HTTP 请求，2 秒超时；离开本页即停）")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)

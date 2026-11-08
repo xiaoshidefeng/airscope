@@ -5,6 +5,10 @@ cd "$(dirname "$0")/.."
 
 APP_NAME="AirScope"
 BUNDLE_ID="com.airscope.app"
+# 稳定签名身份：钥匙串 ACL 按签名身份放行，ad-hoc 签名每次构建都变化，
+# 会导致每次重编译后访问路由器密码都弹"登录钥匙串"授权框。
+# 需先在『钥匙串访问 → 证书助理 → 创建证书』建一个同名代码签名证书。
+SIGN_IDENTITY="AirScope Local"
 BUILD_DIR=".build/release"
 APP_DIR="build/${APP_NAME}.app"
 
@@ -64,6 +68,11 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$APP_DIR" 2>/dev/null || echo "(跳过签名)"
+if security find-identity -v -p codesigning 2>/dev/null | grep -qF "\"$SIGN_IDENTITY\""; then
+    codesign --force --sign "$SIGN_IDENTITY" "$APP_DIR"
+else
+    echo "⚠ 未找到签名证书 '$SIGN_IDENTITY'，回退 ad-hoc 签名（重编译后访问钥匙串会重新弹授权框）" >&2
+    codesign --force --sign - "$APP_DIR" 2>/dev/null || echo "(跳过签名)"
+fi
 
 echo "✅ $APP_DIR"

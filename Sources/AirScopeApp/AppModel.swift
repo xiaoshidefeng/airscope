@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import SwiftUI
 import AirScopeKit
 
@@ -32,11 +33,34 @@ struct AppEvent: Identifiable, Equatable {
     let deviceMAC: String?
 
     enum Kind: String {
-        case deviceOnline = "上线"
-        case deviceOffline = "离线"
-        case wanDown = "WAN 断开"
-        case wanUp = "WAN 恢复"
-        case routerError = "连接异常"
+        case deviceOnline
+        case deviceOffline
+        case wanDown
+        case wanUp
+        case routerError
+
+        /// 中文显示名。rawValue 是稳定存储键（SQLite/历史数据），改名或本地化都会损坏历史。
+        var label: String {
+            switch self {
+            case .deviceOnline: "上线"
+            case .deviceOffline: "离线"
+            case .wanDown: "WAN 断开"
+            case .wanUp: "WAN 恢复"
+            case .routerError: "连接异常"
+            }
+        }
+
+        /// 归一化历史数据：早期版本曾以中文文案入库，读到时映射到稳定键。
+        static func normalized(_ stored: String) -> String {
+            switch stored {
+            case "上线": Kind.deviceOnline.rawValue
+            case "离线": Kind.deviceOffline.rawValue
+            case "WAN 断开": Kind.wanDown.rawValue
+            case "WAN 恢复": Kind.wanUp.rawValue
+            case "连接异常": Kind.routerError.rawValue
+            default: stored
+            }
+        }
     }
 
     var icon: String {
@@ -67,13 +91,17 @@ final class AppModel {
     private(set) var events: [AppEvent] = []
     private(set) var wanHistory = SpeedHistory()
     private(set) var lastSync: Date?
+    /// 最近一轮轮询的原始错误（连接卡片展示用；成功后清空）。
+    private(set) var lastPollError: String?
     /// 每台设备会话内累计流量（display 用）。
     private(set) var deviceTotals: [String: TrafficAccumulator.Total] = [:]
 
     // MARK: 导航动线（全局共享：侧栏 / 概览 / 流量 / Wi-Fi / 事件 / 菜单栏都能下钻）
 
-    /// 主窗口当前页面；nil 视为概览。
-    var page: AppPage?
+    /// 主窗口当前页面；nil 视为概览。进入诊断页才启动延迟探测（不白打 HTTP）。
+    var page: AppPage? {
+        didSet { updateLatencyProbe() }
+    }
     /// 设备页当前选中的设备 MAC。
     var selectedDeviceMAC: String?
 
@@ -95,6 +123,12 @@ final class AppModel {
 
     private var adapter: (any RouterAdapter)?
     private var pollTask: Task<Void, Never>?
+    /// 轮询代际：restart() 换代后，旧循环里已在途的一轮结果直接作废，
+    /// 不再写状态/推事件（避免与新循环交错产生重复事件）。
+    private var pollEpoch = 0
+    /// App Nap 防护令牌（beginActivity 返回值）。
+    private var activityToken: NSObjectProtocol?
+    private var wakeObserver: (any NSObjectProtocol)?
     private let store: SQLiteStore?
     private let registry: DeviceRegistry
     private var accumulators: [String: TrafficAccumulator] = [:]
@@ -134,21 +168,23 @@ final class AppModel {
 
     func start() {
         guard pollTask == nil else { return }
+        beginActivity()
+        observeWakeIfNeeded()
         rebuildAdapter()
-        restartLatencyProbe()
         // 从 SQLite 恢复历史设备档案（首见时间/别名）
         Task {
             await registry.restore()
             let restored = await registry.all()
             if devices != restored { devices = restored }
         }
-        pollTask = Task { await pollLoop() }
+        pollTask = newPollTask()
     }
 
     func stop() {
         pollTask?.cancel()
         pollTask = nil
         latency.stop()
+        endActivity()
     }
 
     /// Settings 变更后重建适配器并立即重连。
@@ -157,14 +193,51 @@ final class AppModel {
         connectionState = .disconnected
         adapter = nil
         rebuildAdapter()
-        restartLatencyProbe()
-        pollTask = Task { await pollLoop() }
+        pollTask = newPollTask()
     }
 
-    private func restartLatencyProbe() {
-        latency.stop()
-        latency.start(getHost: { [weak self] in self?.currentHost ?? "192.168.1.1" },
-                      useMock: useMock)
+    private func newPollTask() -> Task<Void, Never> {
+        pollEpoch += 1
+        let epoch = pollEpoch
+        return Task { await pollLoop(epoch: epoch) }
+    }
+
+    /// 防 App Nap：LSUIElement 应用窗口全关时是典型的 App Nap 对象，
+    /// 不声明用户活动的话轮询节奏会被系统悄悄拉长，采样出现大空洞。
+    private func beginActivity() {
+        guard activityToken == nil else { return }
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiated, reason: "AirScope 路由器监控")
+    }
+
+    private func endActivity() {
+        if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
+    }
+
+    /// 睡眠期间 Task.sleep 停摆；唤醒后立即换一轮新的轮询任务（重置退避、立刻连接）。
+    private func observeWakeIfNeeded() {
+        guard wakeObserver == nil else { return }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                NSLog("AirScope: system wake → restart poll loop")
+                self?.restart()
+            }
+        }
+    }
+
+    /// 延迟探测只在诊断页可见时运行，离开即停。
+    private func updateLatencyProbe() {
+        if page == .diagnostics {
+            latency.start(getHost: { [weak self] in self?.currentHost ?? "192.168.1.1" },
+                          useMock: useMock)
+        } else {
+            latency.stop()
+        }
     }
 
     private func rebuildAdapter() {
@@ -193,9 +266,9 @@ final class AppModel {
 
     // MARK: 轮询
 
-    private func pollLoop() async {
+    private func pollLoop(epoch: Int) async {
         var attempt = 0
-        while !Task.isCancelled {
+        while !Task.isCancelled, epoch == pollEpoch {
             guard let adapter else { break }
             do {
                 if connectionState != .connected {
@@ -203,11 +276,14 @@ final class AppModel {
                 }
                 NSLog("AirScope: poll round attempt=\(attempt)")
                 let info = try await adapter.connect()
+                // 已被新一轮 restart() 作废的循环：丢弃在途结果，不再写状态
+                guard !Task.isCancelled, epoch == pollEpoch else { return }
                 if routerInfo != info {
                     routerInfo = info
                 }
                 connectionState = .connected
                 attempt = 0
+                if lastPollError != nil { lastPollError = nil }
 
                 // 合并快照：设备 + 状态一次请求
                 if let tp = adapter as? TPLinkAdapter {
@@ -223,6 +299,7 @@ final class AppModel {
             } catch {
                 attempt += 1
                 NSLog("AirScope: round FAILED (\(attempt)): \(error)")
+                lastPollError = error.localizedDescription
                 if connectionState == .connected || attempt == 1 {
                     await pushEvent(.routerError, name: error.localizedDescription)
                 }
@@ -419,7 +496,11 @@ final class AppModel {
         guard let store else { return data }
         let end = Date()
         let nominalStart = end.addingTimeInterval(-Double(hours) * 3600)
-        let events = await store.loadEvents(from: nominalStart, to: end)
+        let rawEvents = await store.loadEvents(from: nominalStart, to: end)
+        // 旧库里的中文 kind 归一化到稳定键，统计口径统一
+        let events = rawEvents.map {
+            (at: $0.at, kind: AppEvent.Kind.normalized($0.kind), payload: $0.payload)
+        }
         data.eventCount24h = events.count
         data.latestSample = await store.latestSampleDate()
 

@@ -71,6 +71,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return true
     }
+
+    /// 退出前停掉轮询/探测，让在途的 SQLite 写自然收尾。
+    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        AppModel.shared.stop()
+        return .terminateNow
+    }
 }
 
 @main

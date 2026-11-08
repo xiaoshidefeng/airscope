@@ -640,7 +640,7 @@ struct DeviceDetailView: View {
                         HStack(spacing: 8) {
                             Image(systemName: e.icon)
                                 .foregroundStyle(e.kind == .deviceOnline || e.kind == .wanUp ? Theme.online : .orange)
-                            Text("\(e.kind.rawValue) · \(e.deviceName)")
+                            Text("\(e.kind.label) · \(e.deviceName)")
                                 .font(.callout)
                                 .lineLimit(1)
                             Spacer()
