@@ -25,11 +25,11 @@ struct TPModelsTests {
     func hostsDecoding() throws {
         let root = try decodeRoot()
         // 与 TPClient 相同的解码调用链
-        let online = TPDecode.flatten(
+        let online = TPDecode.flattenHosts(
             decodeSub(TPOnlineHostsRaw.self, from: root, key: "hosts_info")?.hostsInfo?.onlineHost)
         #expect(online.count == 5)
 
-        let devices = online.map(TPLinkAdapter.mapDevice)
+        let devices = online.compactMap(TPLinkAdapter.mapDevice)
         let byMac = Dictionary(uniqueKeysWithValues: devices.map { ($0.mac.raw, $0) })
 
         // 智能插座：2.4G 主网，URL 编码主机名已解码
@@ -84,5 +84,23 @@ struct TPModelsTests {
         #expect(wifi.radios[1].band == .band5G)
         #expect(wifi.unifiedSSID == "Home-Demo")
         // TPWirelessRaw.BasicSet 根本没有 key 属性 —— 编译期即保证密码不进入模型
+    }
+
+    @Test("容错解码：单条坏数据跳过，不拖垮整表")
+    func lenientHostDecoding() throws {
+        let bad = """
+        {"hosts_info":{"online_host":[
+          {"host_info_0":{"mac":"aa-bb-cc-dd-ee-01","ip":"192.168.1.2","hostname":"good-1"}},
+          {"host_info_1":{"ip":"192.168.1.3","hostname":"no-mac"}},
+          {"host_info_2":{"mac":"aa-bb-cc-dd-ee-03","up_speed":123,"hostname":"numeric-speed"}}
+        ]}}
+        """
+        let root = try JSONSerialization.jsonObject(with: Data(bad.utf8)) as! [String: Any]
+        let wrapped = decodeSub(TPOnlineHostsRaw.self, from: root, key: "hosts_info")?.hostsInfo?.onlineHost
+        let hosts = TPDecode.flattenHosts(wrapped)
+        // 缺 mac 的条目、字段类型错误的条目都被跳过；仅 1 条好数据保留
+        #expect(hosts.count == 1)
+        #expect(MACAddress(hosts.first?.mac ?? "")?.raw == "aabbccddee01")
+        #expect(hosts.allSatisfy { MACAddress($0.mac) != nil })
     }
 }

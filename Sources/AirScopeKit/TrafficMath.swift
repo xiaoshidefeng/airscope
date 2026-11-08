@@ -4,10 +4,15 @@ import Foundation
 /// 输入均为 SQLite 原始序列，输出仅供展示（语义为"AirScope 观测值"）。
 public enum TrafficMath {
 
+    /// 断流判定阈值（唯一定义）：相邻样本间隔超过该值视为断流，不计入积分。
+    /// 轮询指数退避最长 60s，加网络抖动与一轮缺失的余量 → 300s。
+    /// 实时积分器（TrafficAccumulator）与历史统计必须共用，否则两处数字对不上。
+    public static let gapLimit: TimeInterval = 300
+
     /// 梯形积分：速率序列 → 字节数。超过 gapLimit 的间隔视为断流，不计入。
     public static func integrate(
         _ samples: [(at: Date, up: Double, down: Double)],
-        gapLimit: TimeInterval = 300
+        gapLimit: TimeInterval = TrafficMath.gapLimit
     ) -> (up: Double, down: Double) {
         guard samples.count > 1 else { return (0, 0) }
         var up = 0.0, down = 0.0
@@ -30,7 +35,7 @@ public enum TrafficMath {
         var buckets: [Date: (up: Double, down: Double)] = [:]
         for i in 1..<samples.count {
             let dt = samples[i].at.timeIntervalSince(samples[i - 1].at)
-            guard dt > 0, dt <= 300 else { continue }
+            guard dt > 0, dt <= TrafficMath.gapLimit else { continue }
             let mid = samples[i - 1].at.addingTimeInterval(dt / 2)
             guard let hourStart = calendar.dateInterval(of: .hour, for: mid)?.start else { continue }
             let up = (samples[i].up + samples[i - 1].up) / 2 * dt

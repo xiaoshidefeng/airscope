@@ -10,6 +10,25 @@ public enum TPError: Error, Equatable, Sendable {
     case redirected
 }
 
+extension TPError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unreachable(let m):
+            "无法连接路由器：\(m)"
+        case .authFailed(let detail):
+            "登录被拒绝（密码为空或不正确）\(detail.map { "：\($0)" } ?? "")"
+        case .sessionExpired:
+            "会话已过期，正在重新登录"
+        case .invalidRequest(let code):
+            "请求被路由器拒绝（code \(code)）"
+        case .invalidResponse(let m):
+            "响应格式异常：\(m)"
+        case .redirected:
+            "请求被重定向（地址可能不是路由器管理页）"
+        }
+    }
+}
+
 /// TL-XDR3010 易展版（stok 协议）HTTP 客户端。
 ///
 /// 只暴露只读请求；唯一的写操作是登录本身（`method:"do", login`），
@@ -24,19 +43,42 @@ public actor TPClient {
     private var stok: String?
     private var cachedDeviceInfo: TPDeviceInfoRaw.Info?
 
+    /// - Throws: 主机名无法构造 URL 时抛 unreachable（调用方应提示检查设置）。
+    /// - Parameter session: 测试注入点；nil 时按 timeout 自建会话。
     public init(host: String, port: Int = 80, timeout: TimeInterval = 6,
-                passwordProvider: @escaping @Sendable () async throws -> String) {
+                passwordProvider: @escaping @Sendable () async throws -> String,
+                session: URLSession? = nil) throws {
         var comps = URLComponents()
         comps.scheme = "http"
         comps.host = host
         comps.port = port
-        self.baseURL = comps.url!
+        guard let url = comps.url, let hostName = url.host(), !hostName.isEmpty else {
+            throw TPError.unreachable("无效主机名：\(host)")
+        }
+        self.baseURL = url
         self.passwordProvider = passwordProvider
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = timeout * 2
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        if let session {
+            self.session = session
+        } else {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = timeout
+            config.timeoutIntervalForResource = timeout * 2
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            self.session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        }
+    }
+
+    /// URLSession 持有 delegate 直至显式失效——不失效则旧会话与连接泄漏。
+    deinit {
+        session.invalidateAndCancel()
+    }
+
+    /// error_code 兼容读取：个别固件把该字段回成字符串。
+    private static func errorCode(_ root: [String: Any]) -> Int? {
+        if let n = root["error_code"] as? Int { return n }
+        if let n = root["error_code"] as? Int64 { return Int(n) }
+        if let s = root["error_code"] as? String { return Int(s) }
+        return nil
     }
 
     // MARK: - 会话
@@ -52,7 +94,7 @@ public actor TPClient {
         let root = try await postRaw(url: baseURL, body: body)
         guard let root else { throw TPError.invalidResponse("登录响应非 JSON") }
 
-        if let code = root["error_code"] as? Int, code != 0 {
+        if let code = Self.errorCode(root), code != 0 {
             throw TPError.authFailed(detail: "error_code=\(code)")
         }
         guard let rawStok = root["stok"] as? String, !rawStok.isEmpty else {
@@ -83,7 +125,7 @@ public actor TPClient {
             "wireless": ["name": ["wlan_host_2g", "wlan_host_5g", "wlan_bs"]],
         ]
         let root = try await authenticatedPost(body: body)
-        let online = TPDecode.flatten(
+        let online = TPDecode.flattenHosts(
             decodeSub(TPOnlineHostsRaw.self, from: root, key: "hosts_info")?.hostsInfo?.onlineHost
         )
         return TPSnapshot(
@@ -103,7 +145,7 @@ public actor TPClient {
         ]
         let root = try await authenticatedPost(body: body)
         let page = decodeSub(TPHostsPageRaw.self, from: root, key: "hosts_info")
-        return TPDecode.flatten(page?.hostsInfo?.hostInfo)
+        return TPDecode.flattenHosts(page?.hostsInfo?.hostInfo)
     }
 
     /// 路由器自身信息（缓存，force 强制刷新）。
@@ -119,9 +161,10 @@ public actor TPClient {
     }
 
     /// 调试用：发送原始 /ds 请求并返回原始响应文本（绝不包含密码）。
+    /// 刻意不做 -40401 重放——stok 过期直接报错，避免调试路径掩盖会话状态。
     public func debugPost(_ body: [String: Any]) async throws -> String {
         try await ensureSession()
-        var request = URLRequest(url: dsURL())
+        var request = URLRequest(url: try dsURL())
         request.httpMethod = "POST"
         request.timeoutInterval = 6
         request.setValue("application/json; charset=UTF-8", forHTTPHeaderField: "Content-Type")
@@ -135,31 +178,36 @@ public actor TPClient {
     /// 带 stok 的 /ds 请求；-40401 时静默重登录一次后重放。
     private func authenticatedPost(body: [String: Any]) async throws -> [String: Any] {
         try await ensureSession()
-        var root = try await postRaw(url: dsURL(), body: body)
+        var root = try await postRaw(url: try dsURL(), body: body)
 
-        if let code = root?["error_code"] as? Int, code == -40401 {
+        if let code = root.flatMap(Self.errorCode), code == -40401 {
             stok = nil
             try await login()
-            root = try await postRaw(url: dsURL(), body: body)
+            root = try await postRaw(url: try dsURL(), body: body)
         }
 
         guard let root else { throw TPError.invalidResponse("响应非 JSON") }
-        let code = root["error_code"] as? Int ?? 0
+        let code = Self.errorCode(root) ?? 0
         guard code == 0 else { throw mapDsError(code) }
         return root
     }
 
     /// stok 已是 JS encodeURIComponent 形态，直接拼字符串（不能用
-    /// appendingPathComponent —— 它会二次编码导致 401）。
-    private func dsURL() -> URL {
-        URL(string: "\(baseURL)/stok=\(stok!)/ds")!
+    /// appendingPathComponent / URLComponents.path —— 它们会把已编码的 % 再编成 %25）。
+    private func dsURL() throws -> URL {
+        guard let stok else { throw TPError.sessionExpired }
+        guard let url = URL(string: "\(baseURL)/stok=\(stok)/ds") else {
+            throw TPError.invalidResponse("stok 含非法字符，无法构造请求")
+        }
+        return url
     }
 
     private func mapDsError(_ code: Int) -> TPError {
         switch code {
         case -40401: return .sessionExpired
         case -40101: return .invalidRequest(code: code)
-        default: return .invalidResponse("error_code=\(code)")
+        // 未知错误码：是路由器明确拒绝了请求，如实上报原始码而非笼统"格式异常"
+        default: return .invalidRequest(code: code)
         }
     }
 
@@ -178,7 +226,13 @@ public actor TPClient {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw TPError.unreachable("HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1) @ \(url.path)")
         }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            // 保留诊断信息：HTML 报错页/ captive portal 之类不再是黑箱
+            let snippet = String(data: data.prefix(200), encoding: .utf8) ?? "<binary>"
+            NSLog("AirScope TP: 非 JSON 响应 @ %@: %@", url.path as NSString, snippet as NSString)
+            return nil
+        }
+        return root
     }
 }
 

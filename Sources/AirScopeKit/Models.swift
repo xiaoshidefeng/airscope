@@ -84,7 +84,7 @@ public struct RouterInfo: Hashable, Sendable {
     public var firmwareVersion: String?
 }
 
-public struct RouterStatus: Sendable {
+public struct RouterStatus: Sendable, Equatable {
     /// WAN 实时速率（B/s）。TP-Link 源头为 KB/s，Adapter 已归一化为 B/s。
     public var wanUploadBps: Int64?
     public var wanDownloadBps: Int64?
@@ -98,8 +98,8 @@ public struct RouterStatus: Sendable {
     public init() {}
 }
 
-public struct WiFiInfo: Sendable {
-    public struct Radio: Sendable {
+public struct WiFiInfo: Sendable, Equatable {
+    public struct Radio: Sendable, Equatable {
         public var band: WiFiBand
         public var enabled: Bool
         public var ssid: String?

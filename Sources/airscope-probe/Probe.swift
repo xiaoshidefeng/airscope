@@ -37,7 +37,7 @@ struct Probe {
                 print("✅ Keychain 密码已删除")
 
             default:
-                let adapter = TPLinkAdapter(host: host, passwordProvider: { () -> String in
+                let adapter = try TPLinkAdapter(host: host, passwordProvider: { () -> String in
                     if let k = KeychainStore.load() { return k }
                     if let e = ProcessInfo.processInfo.environment["AIRSCOPE_ROUTER_PASSWORD"] { return e }
                     print("❌ 无密码：先 `keychain-set` 或设 AIRSCOPE_ROUTER_PASSWORD")
@@ -120,7 +120,7 @@ struct Probe {
 
         case "dsdebug":
             // 复刻 fetchAllHosts 的请求体，打印原始响应与解码结果
-            let client = TPClient(host: host0, passwordProvider: { KeychainStore.load() ?? (ProcessInfo.processInfo.environment["AIRSCOPE_ROUTER_PASSWORD"] ?? "") })
+            let client = try TPClient(host: host0, passwordProvider: { KeychainStore.load() ?? (ProcessInfo.processInfo.environment["AIRSCOPE_ROUTER_PASSWORD"] ?? "") })
             try await client.login()
             let body: [String: Any] = [
                 "method": "get",

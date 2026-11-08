@@ -10,36 +10,70 @@ struct SettingsView: View {
     @AppStorage("useMock") private var useMock = false
 
     @State private var password = ""
-    @State private var hasStoredPassword = KeychainStore.load() != nil
+    // Keychain 读取绝不能在视图初始化期同步做：ACL 不信任当前二进制时
+    // 会等待用户授权 UI，LSUIElement 启动期没有 UI → 主线程死锁（启动卡死）。
+    @State private var hasStoredPassword = false
     @State private var statusMessage: String?
 
     var body: some View {
         Form {
             Section("路由器") {
-                HStack {
-                    TextField("管理地址", text: $routerHost)
-                        .textFieldStyle(.roundedBorder)
-                    StatusDot(color: model.connectionState.isLive ? .green : .orange)
-                    Text(model.connectionState.label)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                LabeledContent {
+                    HStack {
+                        // 注意：Form 会把 TextField 的 prompt 提升为额外行标签，
+                        // 这里必须留空，否则值会被渲染两遍
+                        TextField("", text: $routerHost)
+                            .textFieldStyle(.roundedBorder)
+                        StatusDot(color: model.connectionState.isLive ? Theme.online : .orange)
+                        Text(model.connectionState.label)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } label: {
+                    Text("管理地址")
                 }
-                HStack {
-                    SecureField(hasStoredPassword ? "已存储（输入可更换）" : "管理员密码", text: $password)
-                        .textFieldStyle(.roundedBorder)
-                    if hasStoredPassword {
-                        Button("清除") {
-                            KeychainStore.delete()
-                            hasStoredPassword = false
-                            statusMessage = "Keychain 密码已删除"
+
+                LabeledContent {
+                    HStack {
+                        SecureField("", text: $password)
+                            .textFieldStyle(.roundedBorder)
+                        if hasStoredPassword {
+                            Button("清除已存密码") {
+                                KeychainStore.delete()
+                                hasStoredPassword = false
+                                statusMessage = "已从钥匙串删除保存的密码"
+                            }
                         }
                     }
+                } label: {
+                    Text("管理密码")
                 }
+
+                // 密码是否已设置用独立状态行说明，不藏在输入框占位符里
+                LabeledContent("密码状态") {
+                    if hasStoredPassword {
+                        Label("已保存在 macOS 钥匙串，连接时自动使用",
+                              systemImage: "checkmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(Theme.online)
+                    } else if model.useMock {
+                        Label("Mock 模式无需密码", systemImage: "checkmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(Theme.online)
+                    } else {
+                        Label("未设置——在上方输入密码后点“保存并重连”",
+                              systemImage: "exclamationmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                    }
+                }
+
                 Text("密码只存入 macOS Keychain，不写入任何文件或日志。")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
+
                 if let info = model.routerInfo {
-                    LabeledContent("已连接设备") {
+                    LabeledContent("当前路由器") {
                         Text("\(info.vendor) \(info.model ?? "") (\(info.firmwareVersion ?? ""))")
                             .font(.callout)
                     }
@@ -95,5 +129,6 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("设置")
+        .task { hasStoredPassword = KeychainStore.load() != nil }
     }
 }

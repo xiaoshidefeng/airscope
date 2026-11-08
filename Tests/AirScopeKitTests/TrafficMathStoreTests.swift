@@ -96,12 +96,10 @@ struct StoreDiagnosticsTests {
     func loadEvents() async throws {
         let store = try makeStore(name: "events.db")
         let t0 = Date(timeIntervalSince1970: 1_000_000)
-        store.appendEvent(kind: "上线", payload: "phone", at: t0)
-        store.appendEvent(kind: "WAN 断开", payload: "WAN", at: t0.addingTimeInterval(10))
-        store.appendEvent(kind: "WAN 恢复", payload: "WAN", at: t0.addingTimeInterval(70))
-        store.appendEvent(kind: "离线", payload: "phone", at: t0.addingTimeInterval(100))
-        // appendEvent 异步写，稍等落盘
-        try await Task.sleep(for: .milliseconds(100))
+        await store.appendEvent(kind: "上线", payload: "phone", at: t0)
+        await store.appendEvent(kind: "WAN 断开", payload: "WAN", at: t0.addingTimeInterval(10))
+        await store.appendEvent(kind: "WAN 恢复", payload: "WAN", at: t0.addingTimeInterval(70))
+        await store.appendEvent(kind: "离线", payload: "phone", at: t0.addingTimeInterval(100))
 
         let all = await store.loadEvents(from: t0, to: t0.addingTimeInterval(200))
         #expect(all.count == 4)
@@ -119,12 +117,11 @@ struct StoreDiagnosticsTests {
         let t0 = Date(timeIntervalSince1970: 2_000_000)
         let macA = try #require(MACAddress("aa:bb:cc:00:00:01"))
         let macB = try #require(MACAddress("aa:bb:cc:00:00:02"))
-        store.appendTrafficSamples([
+        await store.appendTrafficSamples([
             (macA, t0, 100, 1_000),
             (macB, t0, 50, 2_000),
             (macA, t0.addingTimeInterval(3), 10, 20),
         ])
-        try await Task.sleep(for: .milliseconds(100))
 
         let wan = await store.wanSamples(from: t0.addingTimeInterval(-1))
         #expect(wan.count == 2)

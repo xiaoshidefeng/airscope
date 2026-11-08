@@ -82,13 +82,17 @@ struct TrafficAccumulatorTests {
         #expect(acc.total.downloadBytes == ((1_000 + 2_000) / 2) * 10)
     }
 
-    @Test("断流丢弃（间隔过长）")
+    @Test("断流丢弃（间隔超过 gapLimit）")
     func gap() {
         var acc = TrafficAccumulator()
         let t0 = Date(timeIntervalSince1970: 1_000)
         acc.record(uploadBps: 100, downloadBps: 100, at: t0)
-        acc.record(uploadBps: 100, downloadBps: 100, at: t0.addingTimeInterval(120)) // >60s
-        #expect(acc.total.uploadBytes == 0)
+        // gapLimit=300（与 TrafficMath 共用）；间隔在限内正常积分
+        acc.record(uploadBps: 100, downloadBps: 100, at: t0.addingTimeInterval(200))
+        #expect(acc.total.uploadBytes == 100 * 200)
+        acc.markGap()
+        acc.record(uploadBps: 100, downloadBps: 100, at: t0.addingTimeInterval(200 + 400)) // >300s 丢弃
+        #expect(acc.total.uploadBytes == 100 * 200)
     }
 
     @Test("负差保护")

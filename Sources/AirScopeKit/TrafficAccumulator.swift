@@ -7,7 +7,7 @@ import Foundation
 /// 重连（重新开始积分）。输出仅供展示，语义为"AirScope 运行期间观测到的累计量"。
 public struct TrafficAccumulator: Sendable {
 
-    public struct Total: Sendable {
+    public struct Total: Sendable, Equatable {
         public var uploadBytes: Int64 = 0
         public var downloadBytes: Int64 = 0
     }
@@ -27,8 +27,9 @@ public struct TrafficAccumulator: Sendable {
     public mutating func record(uploadBps: Int64, downloadBps: Int64, at now: Date = Date()) {
         if let prev = last {
             let dt = now.timeIntervalSince(prev.at)
-            // 间隔异常（>60s 或 <=0）视为断流，丢弃而非积分
-            if dt > 0, dt <= 60 {
+            // 间隔异常（>gapLimit 或 <=0）视为断流，丢弃而非积分。
+            // gapLimit 与 TrafficMath 共用唯一定义——两处积分口径必须一致。
+            if dt > 0, dt <= TrafficMath.gapLimit {
                 let up = Int64((Double(prev.up + uploadBps) / 2) * dt)
                 let down = Int64((Double(prev.down + downloadBps) / 2) * dt)
                 totals.uploadBytes += max(0, up)

@@ -3,7 +3,7 @@ import Foundation
 /// TL-XDR3010 易展版适配器：把 TP-Link wire 格式映射到 AirScope 统一模型。
 ///
 /// 数据来源全部为 VERIFIED 端点（docs/tplink/api-catalog.md），只读。
-public final class TPLinkAdapter: RouterAdapter, @unchecked Sendable {
+public final class TPLinkAdapter: RouterAdapter {
 
     private let client: TPClient
     /// 能力来自 docs/tplink 真机验证结论，初始化即固化。
@@ -25,8 +25,8 @@ public final class TPLinkAdapter: RouterAdapter, @unchecked Sendable {
     }
 
     public convenience init(host: String, port: Int = 80,
-                            passwordProvider: @escaping @Sendable () async throws -> String) {
-        self.init(client: TPClient(host: host, port: port, passwordProvider: passwordProvider))
+                            passwordProvider: @escaping @Sendable () async throws -> String) throws {
+        self.init(client: try TPClient(host: host, port: port, passwordProvider: passwordProvider))
     }
 
     // MARK: - RouterAdapter
@@ -50,27 +50,35 @@ public final class TPLinkAdapter: RouterAdapter, @unchecked Sendable {
     /// 在线设备 + 路由器状态一次拿到（合并快照）。
     public func fetchSnapshot() async throws -> ([NetworkDevice], RouterStatus) {
         let snap = try await client.fetchSnapshot()
-        let devices = snap.onlineHosts.map(Self.mapDevice)
+        let devices = snap.onlineHosts.compactMap(Self.mapDevice)
         let status = Self.mapStatus(snap.wan, snap.wireless)
         return (devices, status)
     }
 
     public func fetchOnlineDevices() async throws -> [NetworkDevice] {
         let snap = try await client.fetchSnapshot()
-        return snap.onlineHosts.map(Self.mapDevice)
+        return snap.onlineHosts.compactMap(Self.mapDevice)
     }
 
     /// 全部已知设备；在线标志 = 该 MAC 是否出现在 online_host。
     /// 为避免两次请求窗口漂移，先取在线快照再取全量表。
+    /// MAC 双方都经 MACAddress 归一化后再比对（格式差异不致误判离线）。
     public func fetchAllKnownDevices() async throws -> [NetworkDevice] {
         let snap = try await client.fetchSnapshot()
-        let onlineMACs = Set(snap.onlineHosts.map { $0.mac.lowercased() })
+        let onlineMACs = Set(snap.onlineHosts.compactMap { MACAddress($0.mac)?.raw })
         let all = try await client.fetchAllHosts()
-        return all.map { raw in
-            var device = Self.mapDevice(raw)
-            device.isOnline = onlineMACs.contains(raw.mac.lowercased())
-            return device
+        var devices: [NetworkDevice] = []
+        devices.reserveCapacity(all.count)
+        for raw in all {
+            guard let mac = MACAddress(raw.mac) else {
+                NSLog("AirScope TP: 跳过无效 MAC 的 host 条目（ip=%@）", raw.ip ?? "?")
+                continue
+            }
+            guard var device = Self.mapDevice(raw) else { continue } // mac 已合法，必非 nil
+            device.isOnline = onlineMACs.contains(mac.raw)
+            devices.append(device)
         }
+        return devices
     }
 
     public func fetchRouterStatus() async throws -> RouterStatus {
@@ -80,15 +88,9 @@ public final class TPLinkAdapter: RouterAdapter, @unchecked Sendable {
 
     // MARK: - 映射（纯函数）
 
-    static func mapDevice(_ raw: TPHostRaw) -> NetworkDevice {
-        guard let mac = MACAddress(raw.mac) else {
-            // 不应发生：路由器侧 mac 恒为合法格式；兜底归为未知设备
-            return NetworkDevice(
-                mac: MACAddress("00:00:00:00:00:00")!, ip: raw.ip, hostname: decoded(raw.hostname),
-                connectionType: .unknown, wifiBand: nil, parentMAC: nil,
-                uploadSpeed: nil, downloadSpeed: nil, isCurrentHost: false,
-                isMeshNode: false, isBlocked: false, isOnline: false)
-        }
+    /// 无效 MAC 返回 nil（调用方跳过该条目；绝不为坏数据合成共享身份）。
+    static func mapDevice(_ raw: TPHostRaw) -> NetworkDevice? {
+        guard let mac = MACAddress(raw.mac) else { return nil }
         let connectionType: ConnectionType = switch raw.type {
         case "0": .wired
         case "1": .wifiMain
@@ -128,9 +130,10 @@ public final class TPLinkAdapter: RouterAdapter, @unchecked Sendable {
             status.wanIP = w.ipaddr
             status.wanProto = w.proto
             status.uptimeSeconds = w.upTime
-            // 单位归一：路由器源字段为 KB/s（见 api-catalog 注记），统一转 B/s
-            status.wanUploadBps = (w.upSpeed ?? 0) * 1024
-            status.wanDownloadBps = (w.downSpeed ?? 0) * 1024
+            // 单位归一：路由器源字段为 KB/s（见 api-catalog 注记），统一转 B/s。
+            // 字段缺失保持 nil（"未上报"≠"零流量"）。
+            status.wanUploadBps = w.upSpeed.map { $0 * 1024 }
+            status.wanDownloadBps = w.downSpeed.map { $0 * 1024 }
         } else {
             status.wanConnected = false
         }

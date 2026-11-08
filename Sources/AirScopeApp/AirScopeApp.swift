@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreGraphics
 import AirScopeKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -11,6 +12,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let pwd = CommandLine.arguments[args + 1]
             try? KeychainStore.save(password: pwd)
             NSLog("AirScope: password seeded into Keychain by app itself")
+        }
+        // 开发便利（UI 验收）：`-snapshot <path>` 等数据积累后把主窗口内容
+        // 渲染为 PNG 并退出。AppKit cacheDisplay 只读自己的视图层级，
+        // 不触发 macOS 屏幕录制权限。
+        if let i = CommandLine.arguments.firstIndex(of: "-snapshot"),
+           i + 1 < CommandLine.arguments.count {
+            let path = CommandLine.arguments[i + 1]
+            // 拉高窗口再截，让整页滚动内容都进入视口（仅 -snapshot 开发路径）
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                if let win = NSApp.windows.first(where: { $0.contentViewController != nil }) {
+                    var frame = win.frame
+                    frame.origin.y -= 1500
+                    frame.size.height += 1500
+                    win.setFrame(frame, display: true)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.5) {
+                // 优先 CGWindowListCreateImage（合成真实屏显，含懒加载单元格）；
+                // 仅允许截自己的窗口，不触发屏幕录制权限。
+                if let win = NSApp.windows.first(where: { $0.contentViewController != nil }),
+                   let cg = CGWindowListCreateImage(.null, .optionIncludingWindow,
+                                                    CGWindowID(win.windowNumber), [.bestResolution]) {
+                    let rep = NSBitmapImageRep(cgImage: cg)
+                    if let png = rep.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: path))
+                        NSLog("AirScope: snapshot(cg) written to \(path)")
+                        exit(0)
+                    }
+                }
+                guard let win = NSApp.windows.first(where: { $0.contentViewController != nil }),
+                      let content = win.contentView,
+                      let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { exit(2) }
+                content.cacheDisplay(in: content.bounds, to: rep)
+                guard let png = rep.representation(using: .png, properties: [:]) else { exit(3) }
+                try? png.write(to: URL(fileURLWithPath: path))
+                NSLog("AirScope: snapshot written to \(path)")
+                exit(0)
+            }
         }
         // LSUIElement（纯菜单栏）下 SwiftUI 不会自动呈现 WindowGroup；
         // 首启动把主窗口调到前台，用户关闭后仅保留菜单栏。
@@ -38,7 +77,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct AirScopeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel.shared
-    @Environment(\.openWindow) private var openWindow
 
     init() {
         // 菜单栏常驻意味着 App 一启动就要轮询，不依赖任何窗口打开
@@ -46,8 +84,10 @@ struct AirScopeApp: App {
     }
 
     var body: some Scene {
-        // 主窗口
-        WindowGroup("AirScope", id: "main") {
+        // 主窗口：单实例 Window 场景。WindowGroup 允许多窗口，
+        // 菜单栏反复点"打开 AirScope"会叠出多个窗口；Window 保证
+        // openWindow(id:) 永远聚焦唯一主窗口。
+        Window("AirScope", id: "main") {
             RootView()
                 .environment(model)
                 .frame(minWidth: 880, minHeight: 560)
@@ -56,7 +96,7 @@ struct AirScopeApp: App {
 
         // 菜单栏常驻
         MenuBarExtra {
-            MenuPopover(model: model, openMain: { openWindow(id: "main") })
+            MenuPopover()
                 .environment(model)
         } label: {
             HStack(spacing: 3) {

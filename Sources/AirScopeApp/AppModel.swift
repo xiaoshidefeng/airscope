@@ -23,12 +23,13 @@ enum ConnectionState: Equatable {
     var isLive: Bool { self == .connected }
 }
 
-/// 应用事件（新设备/离线/WAN 变化）。
+/// 应用事件（新设备/离线/WAN 变化）。deviceMAC 用于点击跳转到设备详情。
 struct AppEvent: Identifiable, Equatable {
     let id = UUID()
     let at: Date
     let kind: Kind
     let deviceName: String
+    let deviceMAC: String?
 
     enum Kind: String {
         case deviceOnline = "上线"
@@ -47,6 +48,9 @@ struct AppEvent: Identifiable, Equatable {
         case .routerError: "exclamationmark.triangle.fill"
         }
     }
+
+    /// 是否可以点击跳转到某台设备。
+    var isDeviceEvent: Bool { deviceMAC != nil }
 }
 
 /// 主状态模型：轮询循环 + 登记中心 + 图表历史。
@@ -66,6 +70,22 @@ final class AppModel {
     /// 每台设备会话内累计流量（display 用）。
     private(set) var deviceTotals: [String: TrafficAccumulator.Total] = [:]
 
+    // MARK: 导航动线（全局共享：侧栏 / 概览 / 流量 / Wi-Fi / 事件 / 菜单栏都能下钻）
+
+    /// 主窗口当前页面；nil 视为概览。
+    var page: AppPage?
+    /// 设备页当前选中的设备 MAC。
+    var selectedDeviceMAC: String?
+
+    /// 跳转到某个页面（卡片右上角"查看全部"等出口）。
+    func show(_ page: AppPage) { self.page = page }
+
+    /// 下钻到某台设备详情。所有入口（事件行、排行榜、Wi-Fi 客户端、菜单栏）共用。
+    func openDevice(_ mac: String) {
+        selectedDeviceMAC = mac
+        page = .devices
+    }
+
     // MARK: 配置（Settings 绑定）
 
     var useMock = UserDefaults.standard.bool(forKey: "useMock")
@@ -81,11 +101,29 @@ final class AppModel {
     private var lastOnlineMACs: Set<String> = []
     private var lastWanUp = true
     private var sampleBatch: [(mac: MACAddress, at: Date, upBps: Double, downBps: Double)] = []
+    /// 上次 prune 时间（节流：每小时最多一次）。
+    private var lastPruneAt: Date = .distantPast
+    /// UI 验收钩子：>0 时在首批设备出现后自动 openDevice 第 n 台在线设备。
+    private var autoOpenDeviceIndex: Int?
+
+    /// 管理口延迟探测（诊断页用）。
+    let latency = LatencyProbe()
 
     init() {
         let s = try? SQLiteStore(path: SQLiteStore.defaultURL().path)
         store = s
         registry = DeviceRegistry(offlineGrace: 90, store: s)
+        // 开发便利（UI 验收）：-page <name> 启动直达某页；
+        // -openDevice <n> 在首批设备出现后自动下钻第 n 台在线设备（与点击同一代码路径）。
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "-page"), i + 1 < args.count,
+           let p = AppPage(rawValue: args[i + 1]) {
+            page = p
+        }
+        if let i = args.firstIndex(of: "-openDevice"), i + 1 < args.count,
+           let n = Int(args[i + 1]) {
+            autoOpenDeviceIndex = n
+        }
     }
 
     // MARK: 单例（App/菜单栏/设置共享同一轮询）
@@ -97,10 +135,12 @@ final class AppModel {
     func start() {
         guard pollTask == nil else { return }
         rebuildAdapter()
+        restartLatencyProbe()
         // 从 SQLite 恢复历史设备档案（首见时间/别名）
         Task {
             await registry.restore()
-            devices = await registry.all()
+            let restored = await registry.all()
+            if devices != restored { devices = restored }
         }
         pollTask = Task { await pollLoop() }
     }
@@ -108,6 +148,7 @@ final class AppModel {
     func stop() {
         pollTask?.cancel()
         pollTask = nil
+        latency.stop()
     }
 
     /// Settings 变更后重建适配器并立即重连。
@@ -116,7 +157,14 @@ final class AppModel {
         connectionState = .disconnected
         adapter = nil
         rebuildAdapter()
+        restartLatencyProbe()
         pollTask = Task { await pollLoop() }
+    }
+
+    private func restartLatencyProbe() {
+        latency.stop()
+        latency.start(getHost: { [weak self] in self?.currentHost ?? "192.168.1.1" },
+                      useMock: useMock)
     }
 
     private func rebuildAdapter() {
@@ -124,9 +172,17 @@ final class AppModel {
             adapter = MockRouterAdapter()
         } else {
             let host = UserDefaults.standard.string(forKey: "routerHost") ?? "192.168.1.1"
-            adapter = TPLinkAdapter(host: host, passwordProvider: {
-                KeychainStore.load() ?? ""
-            })
+            do {
+                adapter = try TPLinkAdapter(host: host, passwordProvider: {
+                    KeychainStore.load() ?? ""
+                })
+            } catch {
+                // 配置错误（主机名非法）在这里显性化；pollLoop 因 adapter 为空而停，
+                // 连接卡片会显示失败原因。
+                adapter = nil
+                connectionState = .failed(error.localizedDescription)
+                NSLog("AirScope: adapter build FAILED: \(error)")
+            }
         }
     }
 
@@ -156,11 +212,11 @@ final class AppModel {
                 // 合并快照：设备 + 状态一次请求
                 if let tp = adapter as? TPLinkAdapter {
                     let (online, st) = try await tp.fetchSnapshot()
-                    apply(online: online, status: st)
+                    await apply(online: online, status: st)
                 } else {
                     let online = try await adapter.fetchOnlineDevices()
                     let st = try await adapter.fetchRouterStatus()
-                    apply(online: online, status: st)
+                    await apply(online: online, status: st)
                 }
                 lastSync = Date()
                 NSLog("AirScope: round ok, \(self.onlineCount) online")
@@ -168,7 +224,7 @@ final class AppModel {
                 attempt += 1
                 NSLog("AirScope: round FAILED (\(attempt)): \(error)")
                 if connectionState == .connected || attempt == 1 {
-                    pushEvent(.routerError, name: error.localizedDescription)
+                    await pushEvent(.routerError, name: error.localizedDescription)
                 }
                 connectionState = attempt >= 5
                     ? .failed("无法连接路由器（已重试 \(attempt) 次）")
@@ -184,13 +240,14 @@ final class AppModel {
     }
 
     /// 应用一轮快照到登记中心与图表。
-    private func apply(online: [NetworkDevice], status newStatus: RouterStatus) {
+    private func apply(online: [NetworkDevice], status newStatus: RouterStatus) async {
         let now = Date()
-        status = newStatus
+        // 无变化不赋值：Observation 下每次赋值都触发全 UI 重渲染（轮询 3s 一轮）
+        if status != newStatus { status = newStatus }
 
         // WAN 断连事件
         if lastWanUp != newStatus.wanConnected {
-            pushEvent(newStatus.wanConnected ? .wanUp : .wanDown, name: "WAN")
+            await pushEvent(newStatus.wanConnected ? .wanUp : .wanDown, name: "WAN")
             lastWanUp = newStatus.wanConnected
         }
 
@@ -208,49 +265,67 @@ final class AppModel {
             acc.record(uploadBps: d.uploadSpeed ?? 0, downloadBps: d.downloadSpeed ?? 0, at: now)
             accs[d.mac.raw] = acc
             totals[d.mac.raw] = acc.total
-            // 批量写样本，每 5 轮落盘一次（降低 IO 频率）
+            // 攒批落盘：满 30 条样本写一次（降低 IO 频率）
             sampleBatch.append((d.mac, now, Double(d.uploadSpeed ?? 0), Double(d.downloadSpeed ?? 0)))
         }
         if sampleBatch.count >= 30 {
-            store?.appendTrafficSamples(sampleBatch)
+            await store?.appendTrafficSamples(sampleBatch)
             sampleBatch.removeAll(keepingCapacity: true)
-            store?.prune()
+            // prune 是全索引范围 DELETE，节流到每小时一次
+            if now.timeIntervalSince(lastPruneAt) >= 3600 {
+                lastPruneAt = now
+                await store?.prune()
+            }
         }
         // 消失的设备结束积分段
         for mac in accs.keys where !seen.contains(mac) {
             accs[mac]?.markGap()
         }
         accumulators = accs
-        deviceTotals = totals
+        if deviceTotals != totals { deviceTotals = totals }
 
         // 上下线事件（对比上一轮）
         for d in online where !lastOnlineMACs.contains(d.mac.raw) {
             let name = d.hostname?.nonEmpty ?? d.mac.display
-            pushEvent(.deviceOnline, name: name)
+            await pushEvent(.deviceOnline, name: name, mac: d.mac.raw)
         }
         for mac in lastOnlineMACs where !seen.contains(mac) {
-            pushEvent(.deviceOffline, name: mac)
+            // 用登记中心里已知的名字，事件可读
+            let name = devices.first { $0.device.mac.raw == mac }?.displayName ?? mac
+            await pushEvent(.deviceOffline, name: name, mac: mac)
         }
         lastOnlineMACs = seen
 
         // 登记中心
         Task {
             let all = await registry.apply(onlineDevices: online, at: now)
-            devices = all
+            if devices != all { devices = all }
+            applyAutoOpenIfNeeded()
         }
     }
 
-    private func pushEvent(_ kind: AppEvent.Kind, name: String) {
-        let event = AppEvent(at: Date(), kind: kind, deviceName: name)
+    /// UI 验收钩子：首批在线设备就绪后模拟一次"点击设备行"（同一 openDevice 路径）。
+    private func applyAutoOpenIfNeeded() {
+        guard let n = autoOpenDeviceIndex else { return }
+        let online = devices.filter { $0.device.isOnline }
+        guard online.count >= min(n, online.count), !online.isEmpty else { return }
+        autoOpenDeviceIndex = nil
+        openDevice(online[n - 1].id)
+    }
+
+    private func pushEvent(_ kind: AppEvent.Kind, name: String, mac: String? = nil) async {
+        let event = AppEvent(at: Date(), kind: kind, deviceName: name, deviceMAC: mac)
         events.insert(event, at: 0)
         if events.count > 100 { events.removeLast(events.count - 100) }
-        store?.appendEvent(kind: kind.rawValue, payload: name, at: event.at)
+        // await 有序落库：串行队列上事件按发生顺序写入
+        await store?.appendEvent(kind: kind.rawValue, payload: name, at: event.at)
     }
 
     // MARK: 派生数据
 
     var onlineCount: Int { devices.filter(\.device.isOnline).count }
     var offlineCount: Int { devices.count - onlineCount }
+    var hasStore: Bool { store != nil }
     var totalDown: Int64 { status.wanDownloadBps ?? 0 }
     var totalUp: Int64 { status.wanUploadBps ?? 0 }
 
@@ -276,5 +351,108 @@ final class AppModel {
             await registry.setKind(kind, for: record.device.mac)
             devices = await registry.all()
         }
+    }
+
+    // MARK: 历史采样（设备详情下钻）
+
+    struct SamplePoint: Identifiable, Equatable {
+        let id: Date
+        let at: Date
+        let upBps: Double
+        let downBps: Double
+    }
+
+    /// 读取某设备自 from 起的速率采样；超过 240 点时按时间桶降采样到 ~120 点。
+    func loadSamples(mac: MACAddress, from: Date) async -> [SamplePoint] {
+        let raw = await store?.loadSamples(mac: mac, from: from) ?? []
+        guard !raw.isEmpty else { return [] }
+        guard raw.count > 240 else {
+            return raw.map { SamplePoint(id: $0.at, at: $0.at, upBps: $0.upBps, downBps: $0.downBps) }
+        }
+        let bucketCount = 120
+        let span = raw[raw.count - 1].at.timeIntervalSince(raw[0].at)
+        guard span > 0 else { return [] }
+        let bucketSize = span / Double(bucketCount)
+        var buckets: [Int: (up: Double, down: Double, n: Int, at: Date)] = [:]
+        for s in raw {
+            let idx = min(bucketCount - 1, Int(s.at.timeIntervalSince(raw[0].at) / bucketSize))
+            var b = buckets[idx] ?? (0, 0, 0, s.at)
+            b.up += s.upBps; b.down += s.downBps; b.n += 1
+            buckets[idx] = b
+        }
+        return buckets.keys.sorted().compactMap { idx in
+            guard let b = buckets[idx], b.n > 0 else { return nil }
+            let at = raw[0].at.addingTimeInterval(Double(idx) * bucketSize)
+            return SamplePoint(id: at, at: at, upBps: b.up / Double(b.n), downBps: b.down / Double(b.n))
+        }
+    }
+
+    // MARK: 诊断/分析（DiagnosticsView 用，全部来自本地 SQLite 与内存状态）
+
+    /// WAN 可用性报告。availability 为 nil 表示窗口内没有任何事件记录（无观测数据）。
+    struct WanAvailabilityReport: Equatable {
+        var windowHours: Double
+        var outages: Int
+        var downSeconds: Double
+        var availability: Double?
+    }
+
+    struct HourlyTrafficBucket: Identifiable, Equatable {
+        let hourStart: Date
+        let downBytes: Int64
+        let upBytes: Int64
+        var id: Date { hourStart }
+    }
+
+    struct DiagnosticsData {
+        var wan = WanAvailabilityReport(windowHours: 0, outages: 0, downSeconds: 0, availability: nil)
+        var hourly: [HourlyTrafficBucket] = []
+        var offlineCounts: [(name: String, count: Int)] = []
+        var eventCount24h = 0
+        var latestSample: Date?
+    }
+
+    /// 一次装配诊断页全部数据（单次刷新一条查询路径）。
+    /// 可用性观测窗口取 max(24h, 最早事件时间)，避免"只运行了 1 小时却声称 24h 在线率"。
+    func loadDiagnosticsData(hours: Int = 24) async -> DiagnosticsData {
+        var data = DiagnosticsData()
+        guard let store else { return data }
+        let end = Date()
+        let nominalStart = end.addingTimeInterval(-Double(hours) * 3600)
+        let events = await store.loadEvents(from: nominalStart, to: end)
+        data.eventCount24h = events.count
+        data.latestSample = await store.latestSampleDate()
+
+        let windowStart = events.first.map { max(nominalStart, $0.at) } ?? nominalStart
+        if !events.isEmpty {
+            let r = TrafficMath.wanAvailability(
+                events: events.map { (at: $0.at, kind: $0.kind) },
+                downKind: AppEvent.Kind.wanDown.rawValue,
+                upKind: AppEvent.Kind.wanUp.rawValue,
+                windowStart: windowStart,
+                windowEnd: end)
+            let windowHours = r.windowSeconds / 3600
+            data.wan = WanAvailabilityReport(
+                windowHours: windowHours,
+                outages: r.outages,
+                downSeconds: r.downSeconds,
+                availability: r.windowSeconds > 0 ? max(0, (1 - r.downSeconds / r.windowSeconds) * 100) : nil)
+        } else {
+            data.wan = WanAvailabilityReport(windowHours: 0, outages: 0, downSeconds: 0, availability: nil)
+        }
+
+        let wan = await store.wanSamples(from: nominalStart, to: end)
+        data.hourly = TrafficMath.hourlyTotals(wan.map { (at: $0.at, up: $0.upBps, down: $0.downBps) })
+            .map { HourlyTrafficBucket(hourStart: $0.hourStart,
+                                       downBytes: Int64($0.down),
+                                       upBytes: Int64($0.up)) }
+
+        var counts: [String: Int] = [:]
+        for e in events where e.kind == AppEvent.Kind.deviceOffline.rawValue {
+            if let name = e.payload { counts[name, default: 0] += 1 }
+        }
+        data.offlineCounts = counts.map { (name: $0.key, count: $0.value) }
+            .sorted { $0.count > $1.count }
+        return data
     }
 }

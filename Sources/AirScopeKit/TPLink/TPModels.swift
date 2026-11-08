@@ -37,8 +37,9 @@ public struct TPHostRaw: Decodable, Sendable {
 /// 设备管理页的合并查询响应（host_info + iface_mac + connected_ext）。
 public struct TPHostsPageRaw: Decodable, Sendable {
     public struct HostsInfo: Decodable, Sendable {
-        /// 每个元素是 { "host_info_N": {...} } 的单键对象
-        public let hostInfo: [[String: TPHostRaw]]?
+        /// 宽松形态：每个元素是 { "host_info_N": {...} } 的单键对象，
+        /// 逐条在 flattenHosts 里解析——单条坏数据跳过，不拖垮整表。
+        public let hostInfo: [JSONValue]?
         /// 实测形态：{"host_num":6,"guest_num":0}
         public let capHostNum: CapHostNum?
         enum CodingKeys: String, CodingKey {
@@ -68,7 +69,8 @@ public struct TPOnlineHostsRaw: Decodable, Sendable {
     public let hostsInfo: HostsInfo?
     enum CodingKeys: String, CodingKey { case hostsInfo = "hosts_info" }
     public struct HostsInfo: Decodable, Sendable {
-        public let onlineHost: [[String: TPHostRaw]]?
+        /// 宽松形态：逐条在 flattenHosts 里解析——单条坏数据跳过，不拖垮整表。
+        public let onlineHost: [JSONValue]?
         enum CodingKeys: String, CodingKey { case onlineHost = "online_host" }
     }
 }
@@ -191,6 +193,24 @@ public enum JSONValue: Decodable, Sendable {
     }
 
     public var stringValue: String? { if case .string(let s) = self { return s }; return nil }
+    public var arrayValue: [JSONValue]? { if case .array(let a) = self { return a }; return nil }
+
+    /// 回到 JSONSerialization 世界（用于把宽松条目再喂给严格 Decodable）。
+    public var anyValue: Any {
+        switch self {
+        case .string(let s): return s
+        case .number(let d): return d
+        case .bool(let b): return b
+        case .null: return NSNull()
+        case .array(let a): return a.map(\.anyValue)
+        case .object(let o): return o.mapValues(\.anyValue)
+        }
+    }
+
+    public var objectValue: [String: Any]? {
+        if case .object(let o) = self { return o.mapValues(\.anyValue) }
+        return nil
+    }
 }
 
 // MARK: - 合并快照（一次 /ds 请求的产物）
@@ -205,10 +225,26 @@ public struct TPSnapshot: Sendable {
 // MARK: - 解码辅助
 
 enum TPDecode {
-    /// 把 [[String: TPHostRaw]] 拍平为 [TPHostRaw]（取每元素首值，丢弃动态键名）。
-    static func flatten(_ wrapped: [[String: TPHostRaw]]?) -> [TPHostRaw] {
+    /// 把 hosts 表（[JSONValue]，每元素 { "host_info_N": {...} }）拍平为 [TPHostRaw]。
+    /// 取每元素首值，丢弃动态键名；**单条坏数据跳过并记录**，不影响其余设备。
+    static func flattenHosts(_ wrapped: [JSONValue]?) -> [TPHostRaw] {
         guard let wrapped else { return [] }
-        return wrapped.compactMap { $0.values.first }
+        var out: [TPHostRaw] = []
+        out.reserveCapacity(wrapped.count)
+        for entry in wrapped {
+            // 元素形态：{ "host_info_N": {…} } —— 取首值丢掉动态键名
+            guard let obj = entry.objectValue?.values.first as? [String: Any], !obj.isEmpty else {
+                NSLog("AirScope TP: 跳过无法解析的 host 条目（非对象形态）")
+                continue
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: obj),
+                  let host = try? JSONDecoder().decode(TPHostRaw.self, from: data) else {
+                NSLog("AirScope TP: 跳过无法解析的 host 条目（缺少/类型异常字段）")
+                continue
+            }
+            out.append(host)
+        }
+        return out
     }
 }
 
