@@ -1,0 +1,346 @@
+{
+ "system": {
+  "sys": {
+   "timezone": "480",
+   "is_factory": "0"
+  }
+ },
+ "hosts_info": {
+  "host_info": [
+   {
+    "host_info_6": {
+     "mac": "AA-BB-CC-01-01-01",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "0",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.101",
+     "hostname": "smart%2Dplug%2Ddemo%5Fiot01",
+     "up_speed": "0",
+     "down_speed": "0",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "0",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   },
+   {
+    "host_info_5": {
+     "mac": "AA-BB-CC-03-03-03",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "0",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.102",
+     "hostname": "air%2Dpurifier%2Ddemo%5Fiot02",
+     "up_speed": "0",
+     "down_speed": "0",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "0",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   },
+   {
+    "host_info_4": {
+     "mac": "AA-BB-CC-04-04-04",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "1",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.103",
+     "hostname": "",
+     "up_speed": "1212",
+     "down_speed": "5477",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "1",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   },
+   {
+    "host_info_3": {
+     "mac": "AA-BB-CC-05-05-05",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "1",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.104",
+     "hostname": "game-console",
+     "up_speed": "434908",
+     "down_speed": "11802570",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "0",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   },
+   {
+    "host_info_2": {
+     "mac": "AA-BB-CC-06-06-06",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "1",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.105",
+     "hostname": "",
+     "up_speed": "27472",
+     "down_speed": "589018",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "0",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   },
+   {
+    "host_info_1": {
+     "mac": "AA-BB-CC-07-07-07",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "1",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.106",
+     "hostname": "",
+     "up_speed": "0",
+     "down_speed": "0",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "0",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   }
+  ]
+ },
+ "network": {
+  "iface_mac": {
+   "host": "AA-BB-CC-04-04-04",
+   "factory": "AA-BB-CC-08-08-08",
+   "eth0": "AA-BB-CC-08-08-08"
+  }
+ },
+ "function": {
+  "new_module_spec": {
+   "module_list": [
+    "wlan_2g",
+    "wlan_5g",
+    "lan_config",
+    "modify_password",
+    "dhcp_server",
+    "software_upgrade",
+    "restore_factory",
+    "backup_and_restore",
+    "system_log",
+    "reboot",
+    "wan_config",
+    "mac_config",
+    "ept_manage",
+    "cloud",
+    "plugin_manage"
+   ],
+   "app_version": "1.8.17",
+   "wireless2g_channel": [
+    "auto",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "10",
+    "11",
+    "12",
+    "13"
+   ],
+   "wireless2g_mode": [
+    "11b",
+    "11g",
+    "11bg%20mixed",
+    "11n",
+    "11bgn%20mixed",
+    "11bgn/ax%20mixed"
+   ],
+   "wireless2g_bandwidth": [
+    "auto",
+    "20MHz"
+   ],
+   "wan_rate": [
+    "auto",
+    "10H",
+    "10F"
+   ],
+   "pppoe_dial_mode": [
+    "auto",
+    "normal",
+    "special1",
+    "special2",
+    "special3",
+    "special4",
+    "special5",
+    "special6",
+    "special7"
+   ],
+   "pppoe_conn_mode": [
+    "manual",
+    "auto",
+    "demand"
+   ],
+   "dhcpserver_mode": [
+    "on",
+    "off",
+    "auto"
+   ],
+   "lan_mode": [
+    "manual",
+    "auto"
+   ],
+   "dial_mode": [
+    "dhcp",
+    "staticip",
+    "pppoe",
+    "wired_relay",
+    "wds_relay"
+   ],
+   "host_num_2g": 128,
+   "host_num_5g": 128,
+   "wireless5g_channel": [
+    "auto",
+    "36",
+    "40",
+    "44",
+    "48",
+    "52",
+    "56",
+    "60",
+    "64",
+    "149",
+    "153",
+    "157",
+    "161",
+    "165"
+   ],
+   "wireless5g_mode": [
+    "11a/n%20mixed",
+    "11a/n/ac%20mixed",
+    "11a/n/ac/ax%20mixed"
+   ],
+   "wireless5g_bandwidth": [
+    "auto",
+    "20MHz",
+    "40MHz",
+    "80MHz"
+   ],
+   "wireless_band": [
+    "wireless2g",
+    "wireless5g"
+   ],
+   "wireless5g_vhtmubfer": 0,
+   "wireless2g_vhtmubfer": 0,
+   "host_time_mng_type": 1,
+   "host_domain_mng": 1,
+   "eth_bandwidth": 1000,
+   "wlan_bs": 1,
+   "power_list": [
+    "high",
+    "middle",
+    "low"
+   ],
+   "ipv6": 1,
+   "wifison": "1",
+   "wifison_mesh": "1",
+   "wifison_role": "CAP",
+   "mesh_easy_upgrade": 1,
+   "wan_port_detect": "1",
+   "switch_port_num": "4",
+   "power_position": "left",
+   "port_custom": "1",
+   "port_custom_sub_func": [
+    "mwan",
+    "iptv",
+    "lag",
+    "game"
+   ],
+   "wlan_service_attr_2g": [
+    "auth",
+    "twt",
+    "ofdma"
+   ],
+   "wlan_service_attr_5g": [
+    "auth",
+    "twt",
+    "ofdma"
+   ],
+   "support_wlan_auth_type_2g": [
+    "0",
+    "3"
+   ],
+   "support_wlan_auth_type_5g": [
+    "0",
+    "3"
+   ],
+   "hostname_max_len": 63,
+   "ethernet_port_layout": "3-3-3-3",
+   "wan_port_index_list": [
+    "0",
+    "1",
+    "2",
+    "3"
+   ],
+   "wan_port_rate_list": [
+    "auto_100F_100H_10F_10H",
+    "auto_100F_100H_10F_10H",
+    "auto_100F_100H_10F_10H",
+    "auto_100F_100H_10F_10H"
+   ],
+   "wan_port_rate_desc_list": [
+    "10M/100M/1000M自动协商_100M全双工_100M半双工_10M全双工_10M半双工",
+    "10M/100M/1000M自动协商_100M全双工_100M半双工_10M全双工_10M半双工",
+    "10M/100M/1000M自动协商_100M全双工_100M半双工_10M全双工_10M半双工",
+    "10M/100M/1000M自动协商_100M全双工_100M半双工_10M全双工_10M半双工"
+   ],
+   "smart_dfs_wait": "1",
+   "manage_sta_num": 128,
+   "sys_mode": [
+    "router",
+    "wired_relay",
+    "wds_relay"
+   ],
+   "multiband_wds_channel": [
+    "2g",
+    "5g"
+   ],
+   "support_wired_relay_compat_mode": "1",
+   "mwan_load_balance_mode": [
+    "topspeed_mode",
+    "compat_mode"
+   ]
+  }
+ },
+ "error_code": 0
+}

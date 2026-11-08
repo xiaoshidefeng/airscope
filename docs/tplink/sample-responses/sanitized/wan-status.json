@@ -1,0 +1,33 @@
+{
+ "network": {
+  "wan_status": {
+   "ipaddr": "192.168.0.107",
+   "netmask": "255.255.255.0",
+   "gateway": "192.168.0.108",
+   "pri_dns": "192.168.0.108",
+   "snd_dns": "0.0.0.0",
+   "link_status": 1,
+   "error_code": 0,
+   "proto": "dhcp",
+   "up_time": 2892868,
+   "up_speed": 460,
+   "down_speed": 12080,
+   "phy_status": 1
+  },
+  "wan_status_2": {
+   "ipaddr": "0.0.0.0",
+   "netmask": "0.0.0.0",
+   "gateway": "0.0.0.0",
+   "pri_dns": "0.0.0.0",
+   "snd_dns": "0.0.0.0",
+   "link_status": 0,
+   "error_code": 0,
+   "proto": "dhcp",
+   "up_time": 0,
+   "up_speed": 0,
+   "down_speed": 0,
+   "phy_status": 0
+  }
+ },
+ "error_code": 0
+}

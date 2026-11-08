@@ -1,0 +1,49 @@
+{
+ "wireless": {
+  "wlan_host_2g": {
+   "enable": "1",
+   "ssid": "Home%2D2G%5FDemo",
+   "ssidbrd": "1",
+   "encryption": "0",
+   "key": "",
+   "channel": "0",
+   "mode": "9",
+   "bandwidth": "0",
+   "power": "0",
+   "isolate": "0",
+   "turboon": "0",
+   "auth": "0",
+   "cipher": "1",
+   "twt": "0",
+   "ofdma": "0"
+  },
+  "wlan_host_5g": {
+   "enable": "1",
+   "ssid": "Home%2D5G%5FDemo",
+   "ssidbrd": "1",
+   "encryption": "0",
+   "key": "",
+   "channel": "0",
+   "mode": "10",
+   "bandwidth": "0",
+   "power": "0",
+   "isolate": "0",
+   "turboon": "0",
+   "auth": "0",
+   "cipher": "1",
+   "twt": "0",
+   "ofdma": "0"
+  },
+  "wlan_bs": {
+   "wifi_enable": "1",
+   "bs_enable": "1",
+   "ssid": "Home-Demo",
+   "ssidbrd": "1",
+   "encryption": "1",
+   "key": "<REDACTED-WIFI-KEY>",
+   "auth": "0",
+   "cipher": "1"
+  }
+ },
+ "error_code": 0
+}

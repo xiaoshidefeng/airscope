@@ -1,0 +1,14 @@
+.DS_Store
+.build/
+.swiftpm/
+*.xcodeproj
+xcuserdata/
+DerivedData/
+build/
+AirScope.app.tar.gz
+# 真实路由器响应样例（含 MAC/IP 等敏感信息，禁止入库）
+docs/tplink/sample-responses/raw/
+# 本地凭据与密钥
+.env
+*.local
+.zcode/

@@ -1,0 +1,133 @@
+{
+ "hosts_info": {
+  "online_host": [
+   {
+    "host_info_6": {
+     "mac": "AA-BB-CC-01-01-01",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "0",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.101",
+     "hostname": "smart%2Dplug%2Ddemo%5Fiot01",
+     "up_speed": "0",
+     "down_speed": "0",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "0",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   },
+   {
+    "host_info_5": {
+     "mac": "AA-BB-CC-03-03-03",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "0",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.102",
+     "hostname": "air%2Dpurifier%2Ddemo%5Fiot02",
+     "up_speed": "0",
+     "down_speed": "0",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "0",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   },
+   {
+    "host_info_4": {
+     "mac": "AA-BB-CC-04-04-04",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "1",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.103",
+     "hostname": "",
+     "up_speed": "6979",
+     "down_speed": "9319",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "1",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   },
+   {
+    "host_info_3": {
+     "mac": "AA-BB-CC-05-05-05",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "1",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.104",
+     "hostname": "game-console",
+     "up_speed": "441963",
+     "down_speed": "12168493",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "0",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   },
+   {
+    "host_info_2": {
+     "mac": "AA-BB-CC-06-06-06",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "1",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.105",
+     "hostname": "",
+     "up_speed": "22410",
+     "down_speed": "192345",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "0",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   },
+   {
+    "host_info_1": {
+     "mac": "AA-BB-CC-07-07-07",
+     "parent_mac": "AA-BB-CC-02-02-02",
+     "is_mesh": "0",
+     "wifi_mode": "1",
+     "type": "1",
+     "blocked": "0",
+     "ip": "192.168.1.106",
+     "hostname": "",
+     "up_speed": "0",
+     "down_speed": "0",
+     "up_limit": "0",
+     "down_limit": "0",
+     "is_cur_host": "0",
+     "ssid": "",
+     "forbid_domain": "",
+     "limit_time": "",
+     "plan_rule": []
+    }
+   }
+  ]
+ },
+ "error_code": 0
+}

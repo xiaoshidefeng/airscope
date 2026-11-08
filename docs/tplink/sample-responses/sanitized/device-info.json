@@ -1,0 +1,19 @@
+{
+ "device_info": {
+  "info": {
+   "sys_software_revision": "1342242818",
+   "sys_software_revision_minor": "0",
+   "device_name": "TP-LINK Wireless Router TL-XDR3010易展版",
+   "device_info": "XDR3010易展版V3 Wireless Router",
+   "device_model": "TL-XDR3010易展版",
+   "hw_version": "TL-XDR3010易展版 3.0",
+   "domain_name": "tplogin.cn",
+   "language": "CN",
+   "product_id": "806395939",
+   "vendor_id": "0",
+   "sw_version": "1.0.2 Build 220408 Rel.61706n",
+   "enable_dns": "1"
+  }
+ },
+ "error_code": 0
+}

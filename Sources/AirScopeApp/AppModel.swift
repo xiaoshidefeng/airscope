@@ -1,0 +1,280 @@
+import Foundation
+import SwiftUI
+import AirScopeKit
+
+/// 连接状态机。
+enum ConnectionState: Equatable {
+    case disconnected
+    case connecting
+    case connected
+    case reconnecting(attempt: Int)
+    case failed(String)
+
+    var label: String {
+        switch self {
+        case .disconnected: "未连接"
+        case .connecting: "连接中…"
+        case .connected: "已连接"
+        case .reconnecting(let n): "重连中（第 \(n) 次）…"
+        case .failed(let m): "失败：\(m)"
+        }
+    }
+
+    var isLive: Bool { self == .connected }
+}
+
+/// 应用事件（新设备/离线/WAN 变化）。
+struct AppEvent: Identifiable, Equatable {
+    let id = UUID()
+    let at: Date
+    let kind: Kind
+    let deviceName: String
+
+    enum Kind: String {
+        case deviceOnline = "上线"
+        case deviceOffline = "离线"
+        case wanDown = "WAN 断开"
+        case wanUp = "WAN 恢复"
+        case routerError = "连接异常"
+    }
+
+    var icon: String {
+        switch kind {
+        case .deviceOnline: "arrow.up.circle.fill"
+        case .deviceOffline: "arrow.down.circle.fill"
+        case .wanDown: "wifi.exclamationmark"
+        case .wanUp: "wifi"
+        case .routerError: "exclamationmark.triangle.fill"
+        }
+    }
+}
+
+/// 主状态模型：轮询循环 + 登记中心 + 图表历史。
+@MainActor
+@Observable
+final class AppModel {
+
+    // MARK: 对 UI 发布的状态
+
+    private(set) var devices: [DeviceRegistry.Record] = []
+    private(set) var routerInfo: RouterInfo?
+    private(set) var status = RouterStatus()
+    private(set) var connectionState: ConnectionState = .disconnected
+    private(set) var events: [AppEvent] = []
+    private(set) var wanHistory = SpeedHistory()
+    private(set) var lastSync: Date?
+    /// 每台设备会话内累计流量（display 用）。
+    private(set) var deviceTotals: [String: TrafficAccumulator.Total] = [:]
+
+    // MARK: 配置（Settings 绑定）
+
+    var useMock = UserDefaults.standard.bool(forKey: "useMock")
+    var pollInterval: Double = UserDefaults.standard.object(forKey: "pollInterval") as? Double ?? 3.0
+
+    // MARK: 内部
+
+    private var adapter: (any RouterAdapter)?
+    private var pollTask: Task<Void, Never>?
+    private let store: SQLiteStore?
+    private let registry: DeviceRegistry
+    private var accumulators: [String: TrafficAccumulator] = [:]
+    private var lastOnlineMACs: Set<String> = []
+    private var lastWanUp = true
+    private var sampleBatch: [(mac: MACAddress, at: Date, upBps: Double, downBps: Double)] = []
+
+    init() {
+        let s = try? SQLiteStore(path: SQLiteStore.defaultURL().path)
+        store = s
+        registry = DeviceRegistry(offlineGrace: 90, store: s)
+    }
+
+    // MARK: 单例（App/菜单栏/设置共享同一轮询）
+
+    static let shared = AppModel()
+
+    // MARK: 生命周期
+
+    func start() {
+        guard pollTask == nil else { return }
+        rebuildAdapter()
+        // 从 SQLite 恢复历史设备档案（首见时间/别名）
+        Task {
+            await registry.restore()
+            devices = await registry.all()
+        }
+        pollTask = Task { await pollLoop() }
+    }
+
+    func stop() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    /// Settings 变更后重建适配器并立即重连。
+    func restart() {
+        pollTask?.cancel()
+        connectionState = .disconnected
+        adapter = nil
+        rebuildAdapter()
+        pollTask = Task { await pollLoop() }
+    }
+
+    private func rebuildAdapter() {
+        if useMock {
+            adapter = MockRouterAdapter()
+        } else {
+            let host = UserDefaults.standard.string(forKey: "routerHost") ?? "192.168.1.1"
+            adapter = TPLinkAdapter(host: host, passwordProvider: {
+                KeychainStore.load() ?? ""
+            })
+        }
+    }
+
+    var currentHost: String {
+        if useMock { return "mock.local" }
+        return UserDefaults.standard.string(forKey: "routerHost") ?? "192.168.1.1"
+    }
+
+    // MARK: 轮询
+
+    private func pollLoop() async {
+        var attempt = 0
+        while !Task.isCancelled {
+            guard let adapter else { break }
+            do {
+                if connectionState != .connected {
+                    connectionState = attempt == 0 ? .connecting : .reconnecting(attempt: attempt)
+                }
+                NSLog("AirScope: poll round attempt=\(attempt)")
+                let info = try await adapter.connect()
+                if routerInfo != info {
+                    routerInfo = info
+                }
+                connectionState = .connected
+                attempt = 0
+
+                // 合并快照：设备 + 状态一次请求
+                if let tp = adapter as? TPLinkAdapter {
+                    let (online, st) = try await tp.fetchSnapshot()
+                    apply(online: online, status: st)
+                } else {
+                    let online = try await adapter.fetchOnlineDevices()
+                    let st = try await adapter.fetchRouterStatus()
+                    apply(online: online, status: st)
+                }
+                lastSync = Date()
+                NSLog("AirScope: round ok, \(self.onlineCount) online")
+            } catch {
+                attempt += 1
+                NSLog("AirScope: round FAILED (\(attempt)): \(error)")
+                if connectionState == .connected || attempt == 1 {
+                    pushEvent(.routerError, name: error.localizedDescription)
+                }
+                connectionState = attempt >= 5
+                    ? .failed("无法连接路由器（已重试 \(attempt) 次）")
+                    : .reconnecting(attempt: attempt)
+                // 指数退避：3s → 6 → 12 → 24 → 48（封顶 60）
+                let backoff = min(60, pow(2, Double(attempt)) * 3)
+                try? await Task.sleep(for: .seconds(backoff))
+                continue
+            }
+            try? await Task.sleep(for: .seconds(pollInterval))
+        }
+        NSLog("AirScope: poll loop exited")
+    }
+
+    /// 应用一轮快照到登记中心与图表。
+    private func apply(online: [NetworkDevice], status newStatus: RouterStatus) {
+        let now = Date()
+        status = newStatus
+
+        // WAN 断连事件
+        if lastWanUp != newStatus.wanConnected {
+            pushEvent(newStatus.wanConnected ? .wanUp : .wanDown, name: "WAN")
+            lastWanUp = newStatus.wanConnected
+        }
+
+        // 历史 + 积分
+        let down = Double(newStatus.wanDownloadBps ?? 0)
+        let up = Double(newStatus.wanUploadBps ?? 0)
+        wanHistory.append(.init(at: now, downBps: down, upBps: up))
+
+        var totals = deviceTotals
+        var accs = accumulators
+        var seen = Set<String>()
+        for d in online {
+            seen.insert(d.mac.raw)
+            var acc = accs[d.mac.raw] ?? TrafficAccumulator()
+            acc.record(uploadBps: d.uploadSpeed ?? 0, downloadBps: d.downloadSpeed ?? 0, at: now)
+            accs[d.mac.raw] = acc
+            totals[d.mac.raw] = acc.total
+            // 批量写样本，每 5 轮落盘一次（降低 IO 频率）
+            sampleBatch.append((d.mac, now, Double(d.uploadSpeed ?? 0), Double(d.downloadSpeed ?? 0)))
+        }
+        if sampleBatch.count >= 30 {
+            store?.appendTrafficSamples(sampleBatch)
+            sampleBatch.removeAll(keepingCapacity: true)
+            store?.prune()
+        }
+        // 消失的设备结束积分段
+        for mac in accs.keys where !seen.contains(mac) {
+            accs[mac]?.markGap()
+        }
+        accumulators = accs
+        deviceTotals = totals
+
+        // 上下线事件（对比上一轮）
+        for d in online where !lastOnlineMACs.contains(d.mac.raw) {
+            let name = d.hostname?.nonEmpty ?? d.mac.display
+            pushEvent(.deviceOnline, name: name)
+        }
+        for mac in lastOnlineMACs where !seen.contains(mac) {
+            pushEvent(.deviceOffline, name: mac)
+        }
+        lastOnlineMACs = seen
+
+        // 登记中心
+        Task {
+            let all = await registry.apply(onlineDevices: online, at: now)
+            devices = all
+        }
+    }
+
+    private func pushEvent(_ kind: AppEvent.Kind, name: String) {
+        let event = AppEvent(at: Date(), kind: kind, deviceName: name)
+        events.insert(event, at: 0)
+        if events.count > 100 { events.removeLast(events.count - 100) }
+        store?.appendEvent(kind: kind.rawValue, payload: name, at: event.at)
+    }
+
+    // MARK: 派生数据
+
+    var onlineCount: Int { devices.filter(\.device.isOnline).count }
+    var offlineCount: Int { devices.count - onlineCount }
+    var totalDown: Int64 { status.wanDownloadBps ?? 0 }
+    var totalUp: Int64 { status.wanUploadBps ?? 0 }
+
+    var topTrafficDevices: [DeviceRegistry.Record] {
+        devices
+            .filter { $0.device.isOnline }
+            .sorted { ($0.device.downloadSpeed ?? 0) > ($1.device.downloadSpeed ?? 0) }
+            .prefix(6)
+            .map { $0 }
+    }
+
+    // MARK: 设备操作
+
+    func setAlias(_ name: String, for record: DeviceRegistry.Record) {
+        Task {
+            await registry.setAlias(name.isEmpty ? nil : name, for: record.device.mac)
+            devices = await registry.all()
+        }
+    }
+
+    func setKind(_ kind: DeviceKind?, for record: DeviceRegistry.Record) {
+        Task {
+            await registry.setKind(kind, for: record.device.mac)
+            devices = await registry.all()
+        }
+    }
+}
