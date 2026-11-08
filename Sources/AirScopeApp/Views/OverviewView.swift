@@ -149,21 +149,10 @@ struct OverviewView: View {
 
     @ViewBuilder
     private func eventRow(_ event: AppEvent) -> some View {
-        let row = HStack(spacing: 8) {
-            Image(systemName: event.icon)
-                .foregroundStyle(event.kind == .deviceOnline || event.kind == .wanUp ? Theme.online : .orange)
-            Text(event.kind.label + " · " + event.deviceName)
-                .font(.callout)
-                .lineLimit(1)
-            Spacer()
-            Text(event.at.formatted(.dateTime.hour().minute().second()))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
         if let mac = event.deviceMAC {
-            ClickableRow(mac: mac) { row }
+            ClickableRow(mac: mac) { EventRow(event: event) }
         } else {
-            row
+            EventRow(event: event)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 4)
         }
@@ -183,28 +172,7 @@ struct OverviewView: View {
     }
 
     private var wanChart: some View {
-        Chart(model.wanHistory.all, id: \.at) { p in
-            AreaMark(x: .value("时间", p.at), y: .value("下行", p.downBps))
-                .foregroundStyle(Theme.down.gradient.opacity(0.3))
-                .interpolationMethod(.monotone)
-            LineMark(x: .value("时间", p.at), y: .value("下行", p.downBps))
-                .foregroundStyle(Theme.down)
-                .interpolationMethod(.monotone)
-            LineMark(x: .value("时间", p.at), y: .value("上行", p.upBps))
-                .foregroundStyle(Theme.up)
-                .interpolationMethod(.monotone)
-        }
-        .chartYAxis {
-            AxisMarks { value in
-                AxisGridLine()
-                AxisValueLabel {
-                    if let v = value.as(Double.self) {
-                        Text(Fmt.bps(v))
-                            .font(.caption2)
-                    }
-                }
-            }
-        }
-        .chartLegend(.hidden)
+        SpeedChart(points: model.wanHistory.all)
+            .frame(height: 160)
     }
 }

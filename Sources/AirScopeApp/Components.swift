@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Charts
 import AirScopeKit
 
 // MARK: - 设计常量（间距 / 圆角 / 语义色，全 App 统一）
@@ -79,14 +80,11 @@ struct DeviceIcon: View {
 
     var symbol: String {
         switch record.kindOverride ?? guessKind {
-        case .computer: "desktopcomputer"
-        case .phone: "iphone"
-        case .tablet: "ipad.landscape"
-        case .television: "tv"
-        case .gamingConsole: "gamecontroller"
-        case .iot: "cpu"
-        case .router: "airport.extreme"
-        case .unknown: record.device.connectionType == .wired ? "cable.connector" : "antenna.radiowaves.left.and.right"
+        case .unknown:
+            // 未知类型回落到连接方式：有线=插头，无线=电波
+            record.device.connectionType == .wired ? "cable.connector" : "antenna.radiowaves.left.and.right"
+        case let kind:
+            kind.symbol
         }
     }
 
@@ -264,5 +262,118 @@ struct SpeedPair: View {
         }
         .font(.callout.monospacedDigit())
         .contentTransition(.numericText())
+    }
+}
+
+// MARK: - 设备类型映射（图标/中文名唯一出处）
+
+extension DeviceKind {
+    var symbol: String {
+        switch self {
+        case .computer: "desktopcomputer"
+        case .phone: "iphone"
+        case .tablet: "ipad.landscape"
+        case .television: "tv"
+        case .gamingConsole: "gamecontroller"
+        case .iot: "cpu"
+        case .router: "airport.extreme"
+        case .unknown: "questionmark.square.dashed"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .computer: "电脑"
+        case .phone: "手机"
+        case .tablet: "平板"
+        case .television: "电视"
+        case .gamingConsole: "游戏机"
+        case .iot: "智能设备"
+        case .router: "路由器"
+        case .unknown: "未知"
+        }
+    }
+}
+
+// MARK: - 事件行 / 速率图（多处共用的复合组件）
+
+/// 事件行：图标 + 「类型 · 名称」+ 时间。概览最近事件与设备详情相关事件共用；
+/// 事件页用 showsDate 双行变体（含月日，List 行内自带 chevron）。
+struct EventRow: View {
+    let event: AppEvent
+    var showsDate = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: event.icon)
+                .foregroundStyle(Self.color(for: event.kind))
+            if showsDate {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(event.kind.label) · \(event.deviceName)")
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(event.at.formatted(.dateTime.month().day().hour().minute().second()))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text("\(event.kind.label) · \(event.deviceName)")
+                    .font(.callout)
+                    .lineLimit(1)
+                Spacer()
+                Text(event.at.formatted(.dateTime.hour().minute().second()))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// 事件语义色：恢复/上线=绿，其余（离线/断网/异常）=橙。
+    static func color(for kind: AppEvent.Kind) -> Color {
+        kind == .deviceOnline || kind == .wanUp ? Theme.online : .orange
+    }
+}
+
+/// 速率折线图：下行蓝（可选渐变面积）+ 上行绿（可选），Y 轴速率标签。
+/// 概览趋势 / 流量页 WAN 趋势 / 设备详情历史 / 菜单栏迷你图共用。
+struct SpeedChart: View {
+    let points: [SpeedHistory.Point]
+    var showsUp = true
+    var showsArea = true
+    var showsAxes = true
+
+    var body: some View {
+        Chart(points, id: \.at) { p in
+            if showsArea {
+                AreaMark(x: .value("时间", p.at), y: .value("下行", p.downBps))
+                    .foregroundStyle(Theme.down.gradient.opacity(0.3))
+                    .interpolationMethod(.monotone)
+            }
+            LineMark(x: .value("时间", p.at), y: .value("下行", p.downBps))
+                .foregroundStyle(Theme.down)
+                .interpolationMethod(.monotone)
+            if showsUp {
+                LineMark(x: .value("时间", p.at), y: .value("上行", p.upBps))
+                    .foregroundStyle(Theme.up)
+                    .interpolationMethod(.monotone)
+            }
+        }
+        .chartXAxis {
+            if showsAxes { AxisMarks() }
+        }
+        .chartYAxis {
+            if showsAxes {
+                AxisMarks { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let v = value.as(Double.self) {
+                            Text(Fmt.bps(v)).font(.caption2)
+                        }
+                    }
+                }
+            }
+        }
+        .chartLegend(.hidden)
     }
 }

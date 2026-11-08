@@ -24,25 +24,8 @@ struct TrafficView: View {
                 }
 
                 Card(title: wanTrendTitle, icon: "chart.xyaxis.line") {
-                    Chart(model.wanHistory.all, id: \.at) { p in
-                        LineMark(x: .value("时间", p.at), y: .value("下行", p.downBps))
-                            .foregroundStyle(Theme.down)
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("时间", p.at), y: .value("上行", p.upBps))
-                            .foregroundStyle(Theme.up)
-                            .interpolationMethod(.monotone)
-                    }
-                    .chartYAxis {
-                        AxisMarks { value in
-                            AxisGridLine()
-                            AxisValueLabel {
-                                if let v = value.as(Double.self) {
-                                    Text(Fmt.bps(v)).font(.caption2)
-                                }
-                            }
-                        }
-                    }
-                    .frame(height: 180)
+                    SpeedChart(points: model.wanHistory.all, showsArea: false)
+                        .frame(height: 180)
                 }
 
                 Card(title: "设备排行（会话累计下行）", icon: "chart.bar.fill") {
@@ -210,16 +193,7 @@ struct AlertsView: View {
                 }
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: event.icon)
-                        .foregroundStyle(event.kind == .deviceOnline || event.kind == .wanUp ? Theme.online : .orange)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("\(event.kind.label) · \(event.deviceName)")
-                            .font(.callout)
-                            .foregroundStyle(.primary)
-                        Text(event.at.formatted(.dateTime.month().day().hour().minute().second()))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    EventRow(event: event, showsDate: true)
                     Spacer()
                     if event.isDeviceEvent {
                         Image(systemName: "chevron.right")

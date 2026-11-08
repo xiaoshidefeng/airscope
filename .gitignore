@@ -1,14 +1,21 @@
 .DS_Store
+._*
 .build/
 .swiftpm/
 *.xcodeproj
+*.xcworkspace
 xcuserdata/
 DerivedData/
 build/
 AirScope.app.tar.gz
+# SQLite 侧车文件（调试时用相对路径打开会落在仓库里）
+*.db
+*.db-wal
+*.db-shm
 # 真实路由器响应样例（含 MAC/IP 等敏感信息，禁止入库）
 docs/tplink/sample-responses/raw/
 # 本地凭据与密钥
 .env
+.env.*
 *.local
 .zcode/

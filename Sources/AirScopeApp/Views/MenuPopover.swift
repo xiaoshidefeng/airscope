@@ -50,23 +50,9 @@ struct MenuPopover: View {
 
             // 迷你趋势图（最近 5 分钟 WAN 下行）
             if model.wanHistory.all.count > 2 {
-                Chart(model.wanHistory.all.suffix(100), id: \.at) { p in
-                    AreaMark(
-                        x: .value("时间", p.at),
-                        y: .value("下行", p.downBps)
-                    )
-                    .foregroundStyle(Theme.down.gradient.opacity(0.35))
-                    .interpolationMethod(.monotone)
-                    LineMark(
-                        x: .value("时间", p.at),
-                        y: .value("下行", p.downBps)
-                    )
-                    .foregroundStyle(Theme.down)
-                    .interpolationMethod(.monotone)
-                }
-                .chartXAxis(.hidden)
-                .chartYAxis(.hidden)
-                .frame(height: 44)
+                SpeedChart(points: Array(model.wanHistory.all.suffix(100)),
+                           showsUp: false, showsAxes: false)
+                    .frame(height: 44)
             }
 
             Divider()

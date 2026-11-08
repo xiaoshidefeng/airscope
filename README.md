@@ -21,8 +21,9 @@
 
 ## 开发验收钩子（可选启动参数）
 
-`-useMock 1`（Mock 数据源）、`-page <overview|devices|traffic|wifi|alerts|settings>`（启动直达某页）、
-`-openDevice <n>`（首批设备出现后自动下钻第 n 台在线设备）、`-snapshot <path>`（渲染主窗口为 PNG 后退出，无屏幕录制权限依赖）。
+`-useMock 1`（Mock 数据源）、`-page <overview|devices|traffic|wifi|alerts|diagnostics>`（启动直达某页）、
+`-openDevice <n>`（首批设备出现后自动下钻第 n 台在线设备）、`-snapshot <path>`（渲染主窗口为 PNG 后退出，无屏幕录制权限依赖）、
+`-openSettings`（验证设置窗口能否弹出后退出）。
 
 ## 快速开始
 
@@ -45,16 +46,18 @@ open build/AirScope.app --args -seedPassword 你的密码
 
 ```
 Sources/AirScopeKit/        协议无关核心库
-  TPLink/                   TP-Link stok 协议（TPSecurity/TPClient/TPModels/TPLinkAdapter）
+  TPLink/                   TP-Link stok 协议（TPSecurity/TPEncoding/TPClient/TPModels/TPLinkAdapter）
   RouterAdapter 协议 + MockRouterAdapter
   DeviceRegistry            设备去重/别名/离线判定
-  TrafficAccumulator        速率→累计流量积分
-  Storage/SQLiteStore       sqlite3 薄封装
+  TrafficAccumulator        速率→累计流量积分（实时侧）
+  TrafficMath               梯形积分/小时分桶/WAN 可用性（统计侧，与实时侧共用断流口径）
+  Storage/SQLiteStore       sqlite3 薄封装（异步写/事务/绑定参数）
   KeychainStore
-Sources/airscope-probe/     调试探针 CLI（login/info/devices/wifi/watch/verify）
-Sources/AirScopeApp/        SwiftUI 菜单栏 + 主窗口
+Sources/airscope-probe/     调试探针 CLI（login/info/devices/wifi/watch/verify/all/dsdebug/keychain-set/keychain-clear）
+Sources/AirScopeApp/        SwiftUI 菜单栏 + 主窗口（AppModel 轮询、LatencyProbe、导航与各页面视图）
 docs/tplink/                逆向文档：协议、认证算法、接口清单、样例响应
 Scripts/make-app.sh         .app 打包
+Resources/logo.png          仅打包脚本使用（生成 AppIcon.icns），不进 SwiftPM target
 ```
 
 ## TP-Link 协议要点（详见 docs/tplink/）
