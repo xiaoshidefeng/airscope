@@ -2,13 +2,15 @@ import SwiftUI
 import ServiceManagement
 import AirScopeKit
 
-/// 设置页：路由器连接（密码入 Keychain）+ 轮询 + 数据源。
+/// 设置页：监控模式（受管/自动/本机观测）+ 路由器连接（密码入 Keychain）+ 轮询 + 通用/开发选项。
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
 
     @AppStorage("routerHost") private var routerHost = "192.168.1.1"
     @AppStorage("pollInterval") private var pollInterval = 3.0
     @AppStorage("useMock") private var useMock = false
+    @AppStorage("monitoringMode") private var monitoringModeRaw = MonitoringModePreference.auto.rawValue
+    @AppStorage("enableCaptiveProbe") private var enableCaptiveProbe = true
 
     @State private var password = ""
     // Keychain 读取绝不能在视图初始化期同步做：ACL 不信任当前二进制时
@@ -17,17 +19,37 @@ struct SettingsView: View {
     @State private var statusMessage: String?
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
+    private var selectedMode: MonitoringModePreference {
+        MonitoringModePreference(rawValue: monitoringModeRaw) ?? .auto
+    }
+
     var body: some View {
         Form {
-            Section("路由器") {
+            Section("监控模式") {
+                Picker("工作模式", selection: $monitoringModeRaw) {
+                    ForEach(MonitoringModePreference.allCases) { mode in
+                        Text(mode.label).tag(mode.rawValue)
+                    }
+                }
+                Text(selectedMode.caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle("非受管网络下检测外网与网页认证", isOn: $enableCaptiveProbe)
+                Text("仅访问 Apple 标准认证探测地址（captive.apple.com）及当前网络 DHCP 下发的门户接口，用于判断是否需要网页登录，零遥测、不上传数据；关闭后仅读取系统本地状态。")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+
+            Section("受管路由器（TP-Link）") {
                 LabeledContent {
                     HStack {
                         // 注意：Form 会把 TextField 的 prompt 提升为额外行标签，
                         // 这里必须留空，否则值会被渲染两遍
                         TextField("", text: $routerHost)
                             .textFieldStyle(.roundedBorder)
-                        StatusDot(color: model.connectionState.isLive ? Theme.online : .orange)
-                        Text(model.connectionState.label)
+                        StatusDot(color: model.statusSummaryTint)
+                        Text(model.statusSummaryLabel)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -62,6 +84,10 @@ struct SettingsView: View {
                         Label("Mock 模式无需密码", systemImage: "checkmark.circle.fill")
                             .font(.callout)
                             .foregroundStyle(Theme.online)
+                    } else if selectedMode == .localOnly {
+                        Label("仅本机观测模式无需路由器密码", systemImage: "checkmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(Theme.online)
                     } else {
                         Label("未设置——在上方输入密码后点“保存并重连”",
                               systemImage: "exclamationmark.circle.fill")
@@ -74,7 +100,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.tertiary)
 
-                if let info = model.routerInfo {
+                if let info = model.routerInfo, !model.isUnmanagedMode {
                     LabeledContent("当前路由器") {
                         Text("\(info.vendor) \(info.model ?? "") (\(info.firmwareVersion ?? ""))")
                             .font(.callout)
@@ -117,7 +143,7 @@ struct SettingsView: View {
 
             Section {
                 HStack {
-                    Button("保存并重连") {
+                    Button("保存并应用") {
                         if !password.isEmpty {
                             do {
                                 try KeychainStore.save(password: password)
@@ -131,12 +157,16 @@ struct SettingsView: View {
                         UserDefaults.standard.set(routerHost, forKey: "routerHost")
                         UserDefaults.standard.set(pollInterval, forKey: "pollInterval")
                         UserDefaults.standard.set(useMock, forKey: "useMock")
+                        UserDefaults.standard.set(monitoringModeRaw, forKey: "monitoringMode")
+                        UserDefaults.standard.set(enableCaptiveProbe, forKey: "enableCaptiveProbe")
                         model.useMock = useMock
                         model.pollInterval = pollInterval
+                        model.modePreference = selectedMode
+                        model.enableCaptiveProbe = enableCaptiveProbe
                         model.restart()
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!model.useMock && !hasStoredPassword && password.isEmpty)
+                    .disabled(selectedMode == .managed && !useMock && !hasStoredPassword && password.isEmpty)
 
                     if let msg = statusMessage {
                         Text(msg)

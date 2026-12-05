@@ -66,26 +66,14 @@ struct DeviceDetailView: View {
 
     private var header: some View {
         HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(iconTint.opacity(0.14))
-                DeviceIcon(record: record)
-                    .font(.system(size: 30))
-                    .frame(width: 40)
-            }
-            .frame(width: 56, height: 56)
+            DeviceIconBlock(record: record, size: 56)
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Text(record.displayName)
                         .font(.title2.weight(.bold))
                         .lineLimit(1)
-                    HStack(spacing: 4) {
-                        StatusDot(color: record.device.isOnline ? Theme.online : Theme.offline)
-                        Text(record.device.isOnline ? "在线" : "离线")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
+                    StatusCapsule(online: record.device.isOnline)
                 }
                 HStack(spacing: 6) {
                     if let ip = record.device.ip {
@@ -120,13 +108,8 @@ struct DeviceDetailView: View {
         }
         .padding(Theme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: Theme.corner))
-        .overlay(RoundedRectangle(cornerRadius: Theme.corner).strokeBorder(.quaternary, lineWidth: 1))
-    }
-
-    private var iconTint: Color {
-        guard record.device.isOnline else { return .secondary }
-        return record.device.connectionType == .wired ? .indigo : .accentColor
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).strokeBorder(.quaternary, lineWidth: 1))
     }
 
     // MARK: 流量概况
@@ -256,14 +239,18 @@ struct DeviceDetailView: View {
     }
 
     private var infoGrid: some View {
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
             GridRow {
                 Text("IP 地址").foregroundStyle(.secondary)
-                Text(record.device.ip ?? "—").textSelection(.enabled)
+                if let ip = record.device.ip {
+                    CopyableText(text: ip, monospaced: false)
+                } else {
+                    Text("—")
+                }
             }
             GridRow {
                 Text("MAC 地址").foregroundStyle(.secondary)
-                Text(record.device.mac.display).font(.body.monospaced()).textSelection(.enabled)
+                CopyableText(text: record.device.mac.display)
             }
             GridRow {
                 Text("连接方式").foregroundStyle(.secondary)

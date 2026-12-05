@@ -1,7 +1,8 @@
 import SwiftUI
+import AppKit
 import AirScopeKit
 
-/// 主窗口骨架：侧栏导航 + 详情区。
+/// 主窗口骨架：品牌头部 + 侧栏导航 + 详情区。
 /// 页面与设备选中态都存在共享 AppModel 上，任何入口（事件、概览、
 /// 流量排行、Wi-Fi、菜单栏）都能直接把主窗口带到对应位置。
 struct RootView: View {
@@ -11,28 +12,32 @@ struct RootView: View {
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
-            List(selection: $model.page) {
-                Section {
-                    ForEach([AppPage.overview, .devices, .traffic, .wifi, .alerts, .diagnostics]) { page in
-                        NavigationLink(value: page) {
-                            Label(page.label, systemImage: page.symbol)
+            VStack(spacing: 0) {
+                BrandHeader()
+                List(selection: $model.page) {
+                    Section {
+                        ForEach([AppPage.overview, .devices, .traffic, .wifi, .alerts, .diagnostics]) { page in
+                            NavigationLink(value: page) {
+                                Label(page.label, systemImage: page.symbol)
+                            }
+                            .badge(badgeText(for: page))
                         }
-                        .badge(badgeText(for: page))
+                    }
+                    Section {
+                        // 设置统一走独立 Settings 窗口（带窗口尺寸/生命周期），不在详情区内嵌
+                        Button {
+                            NSApp.activate(ignoringOtherApps: true)
+                            openSettingsAction()
+                        } label: {
+                            Label("设置", systemImage: "gearshape")
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                Section {
-                    // 设置统一走独立 Settings 窗口（带窗口尺寸/生命周期），不在详情区内嵌
-                    Button {
-                        NSApp.activate(ignoringOtherApps: true)
-                        openSettingsAction()
-                    } label: {
-                        Label("设置", systemImage: "gearshape")
-                    }
-                    .buttonStyle(.plain)
-                }
+                .listStyle(.sidebar)
+                // 保底宽度：品牌头（logo + 名称 + 状态）需要 ~150pt，太窄会挤压换行
+                .navigationSplitViewColumnWidth(min: 175, ideal: 205, max: 280)
             }
-            .listStyle(.sidebar)
-            .navigationTitle("AirScope")
         } detail: {
             switch model.page ?? .overview {
             case .overview: OverviewView()
@@ -62,12 +67,47 @@ struct RootView: View {
         exit(0)
     }
 
-    /// 侧栏徽标：设备页显示在线数，事件页显示未读事件量；nil = 不显示。
+    /// 侧栏徽标：受管模式设备页显示在线数；非受管模式概览页待认证时提示；事件页显示记录数。
     private func badgeText(for page: AppPage) -> Text? {
         switch page {
-        case .devices where model.onlineCount > 0: Text("\(model.onlineCount)")
-        case .alerts where !model.events.isEmpty: Text("\(model.events.count)")
+        case .overview where model.isUnmanagedMode && model.effectiveCaptiveState.needsLogin:
+            Text("认证")
+        case .devices where !model.isUnmanagedMode && model.onlineCount > 0:
+            Text("\(model.onlineCount)")
+        case .alerts where !model.events.isEmpty:
+            Text("\(model.events.count)")
         default: nil
         }
+    }
+}
+
+/// 侧栏顶部品牌头：logo + 应用名 + 实时模式/连接状态。
+/// 菜单栏应用的主窗口是唯一"门面"，把状态常驻在导航上方，
+/// 任何页面都能一眼确认当前是家庭受管路由器还是外出公共/本机观测模式。
+struct BrandHeader: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 10) {
+            BrandMark(size: 34)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("AirScope")
+                    .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                HStack(spacing: 4) {
+                    StatusDot(color: model.statusSummaryTint)
+                    Text(model.statusSummaryLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
     }
 }

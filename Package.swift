@@ -18,7 +18,8 @@ let package = Package(
         ),
         .executableTarget(
             name: "AirScopeApp",
-            dependencies: ["AirScopeKit"]
+            dependencies: ["AirScopeKit"],
+            resources: [.process("Resources")]
         ),
         .testTarget(
             name: "AirScopeKitTests",

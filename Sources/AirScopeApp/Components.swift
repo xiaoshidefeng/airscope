@@ -3,19 +3,24 @@ import AppKit
 import Charts
 import AirScopeKit
 
-// MARK: - 设计常量（间距 / 圆角 / 语义色，全 App 统一）
+// MARK: - 设计常量（间距 / 圆角 / 语义色 / 动效，全 App 统一）
 
 enum Theme {
     static let pagePadding: CGFloat = 20
     static let cardPadding: CGFloat = 16
     static let gap: CGFloat = 14
     static let corner: CGFloat = 12
+    static let cornerSmall: CGFloat = 8
 
-    /// 语义色：下行=蓝、上行=绿；在线/离线状态。
+    /// 语义色：下行=蓝、上行=绿；在线/离线状态；告警=橙。
     static let down = Color.blue
     static let up = Color.green
     static let online = Color.green
     static let offline = Color.gray
+    static let warn = Color.orange
+
+    /// 数值微更新（速率/计数）统一用这一档轻动画：跟手但不跳。
+    static let motion = Animation.snappy(duration: 0.25)
 }
 
 // MARK: - 通用小组件
@@ -38,8 +43,18 @@ enum Fmt {
         return "\(b) B/s"
     }
 
+    /// hero 大数字排版用：数值与单位分开（19.8 / MB/s）。
+    static func bpsParts(_ bps: Int64?) -> (value: String, unit: String) {
+        guard let b = bps else { return ("—", "") }
+        if b >= 1_000_000 { return (String(format: "%.1f", Double(b) / 1_000_000), "MB/s") }
+        if b >= 1_000 { return (String(format: "%.0f", Double(b) / 1_000), "KB/s") }
+        return ("\(b)", "B/s")
+    }
+
     static func bytes(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
+        // ByteCountFormatter 对 0 会输出 "Zero KB"，图表轴上很怪
+        if bytes == 0 { return "0 B" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
     }
 
     static func relative(_ date: Date?) -> String {
@@ -48,6 +63,29 @@ enum Fmt {
         f.unitsStyle = .abbreviated
         return f.localizedString(for: date, relativeTo: Date())
     }
+
+    /// 菜单栏极简速率（占宽最小，例如 `1.2M` / `340K`）。
+    static func compactBps(_ b: Int64) -> String {
+        if b >= 1_000_000 { return String(format: "%.1fM", Double(b) / 1_000_000) }
+        if b >= 1_000 { return String(format: "%.0fK", Double(b) / 1_000) }
+        return "\(b)B"
+    }
+
+    /// 剩余时长（DHCP 租约 / 门户认证有效期，如 `42 分钟` / `5 小时 20 分`）。
+    static func remaining(_ seconds: TimeInterval) -> String {
+        let s = Int(max(0, seconds).rounded())
+        if s < 60 { return "\(s) 秒" }
+        let mins = s / 60
+        if mins < 60 { return "\(mins) 分钟" }
+        let hours = mins / 60
+        let remMins = mins % 60
+        if hours < 48 {
+            return remMins > 0 ? "\(hours) 小时 \(remMins) 分" : "\(hours) 小时"
+        }
+        let days = hours / 24
+        let remHours = hours % 24
+        return remHours > 0 ? "\(days) 天 \(remHours) 小时" : "\(days) 天"
+    }
 }
 
 /// 剪贴板（设备详情复制 IP/MAC 用）。
@@ -55,6 +93,38 @@ enum Pasteboard {
     static func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+/// 品牌 logo（SPM 资源里的 App 图标，打包脚本与侧栏/弹窗共用同一张）。
+/// 注意：SwiftPM 不会编译 .xcassets（无 actool 时原样拷贝），所以用松散 PNG + 显式 URL 加载。
+@MainActor
+enum Brand {
+    static let logo: NSImage? = {
+        guard let url = Bundle.module.url(forResource: "logo", withExtension: "png") else { return nil }
+        return NSImage(contentsOf: url)
+    }()
+}
+
+/// 品牌圆角图标块：侧栏头部与菜单栏弹窗共用。加载失败回落到符号占位。
+struct BrandMark: View {
+    var size: CGFloat = 24
+
+    var body: some View {
+        if let img = Brand.logo {
+            Image(nsImage: img)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.25, style: .continuous))
+        } else {
+            Image(systemName: "wifi")
+                .font(.system(size: size * 0.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .background(Color.accentColor,
+                            in: RoundedRectangle(cornerRadius: size * 0.25, style: .continuous))
+        }
     }
 }
 
@@ -68,14 +138,63 @@ struct StatusDot: View {
     }
 }
 
-/// 设备图标（按设备类型/连接方式选 SF Symbol）。
+/// 状态胶囊（在线/离线），详情页头部等显眼位置用。
+struct StatusCapsule: View {
+    let online: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            StatusDot(color: online ? Theme.online : Theme.offline)
+            Text(online ? "在线" : "离线")
+                .font(.caption.weight(.medium))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background((online ? Theme.online : Theme.offline).opacity(0.14), in: Capsule())
+        .foregroundStyle(online ? Theme.online : Color.secondary)
+    }
+}
+
+/// 点击即复制的等宽值文本（IP/MAC），带 1 秒的对勾反馈。
+struct CopyableText: View {
+    let text: String
+    var monospaced = true
+    @State private var copied = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(text)
+                .font(monospaced ? .callout.monospaced() : .callout)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.caption2)
+                .foregroundStyle(copied ? Theme.online : Color.secondary.opacity(0.55))
+        }
+        .textSelection(.enabled)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Pasteboard.copy(text)
+            copied = true
+            Task {
+                try? await Task.sleep(for: .seconds(1.2))
+                copied = false
+            }
+        }
+        .help("点击复制")
+        .animation(Theme.motion, value: copied)
+    }
+}
+
+/// 设备类型 → 图标/颜色（唯一出处）。
 struct DeviceIcon: View {
     let record: DeviceRegistry.Record
+    var size: CGFloat = 17
 
     var body: some View {
         Image(systemName: symbol)
+            .font(.system(size: size, weight: .medium))
             .foregroundStyle(tint)
-            .frame(width: 30)
     }
 
     var symbol: String {
@@ -89,10 +208,10 @@ struct DeviceIcon: View {
     }
 
     var tint: Color {
-        guard record.device.isOnline else { return .secondary.opacity(0.6) }
+        guard record.device.isOnline else { return Theme.offline.opacity(0.55) }
         switch record.device.connectionType {
         case .wired: return .indigo
-        case .wifiGuest: return .orange
+        case .wifiGuest: return Theme.warn
         default: return .accentColor
         }
     }
@@ -109,6 +228,22 @@ struct DeviceIcon: View {
         if all.contains("plug") || all.contains("sensor") || all.contains("cam") || all.contains("bulb") || all.contains("hub") || all.contains("pi") { return .iot }
         if record.device.isCurrentHost { return .computer }
         return .unknown
+    }
+}
+
+/// 着色图标块（参考 NetworkMonitor/stats 的设备行样式）：
+/// 柔和底色衬出类型图标，是列表行的视觉锚点。
+struct DeviceIconBlock: View {
+    let record: DeviceRegistry.Record
+    var size: CGFloat = 28
+
+    var body: some View {
+        let base = DeviceIcon(record: record)
+        base
+            .font(.system(size: size * 0.46, weight: .medium))
+            .frame(width: size, height: size)
+            .background(base.tint.opacity(0.14),
+                        in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
     }
 }
 
@@ -146,11 +281,55 @@ struct Card<Content: View, Trailing: View>: View {
         }
         .padding(Theme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: Theme.corner))
+        .background(.background.secondary,
+                    in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.corner)
+            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
                 .strokeBorder(.quaternary, lineWidth: 1)
         )
+        .shadow(color: .black.opacity(0.05), radius: 2.5, y: 1)
+    }
+}
+
+/// 区块小标题（右侧可带补充说明），菜单栏面板与页面内分区共用。
+struct SectionHeader: View {
+    let title: String
+    var detail: String? = nil
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            if let detail {
+                Text(detail)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+}
+
+/// 占比条：track + 按比例填充，随数值平滑变化。
+/// 设备排行 / 活跃设备行用（参考 NetworkMonitor 的 capsule bar）。
+struct ShareBar: View {
+    let fraction: Double  // 0…1，自动截断
+    var tint: Color = Theme.down
+
+    var body: some View {
+        Capsule()
+            .fill(Color.primary.opacity(0.07))
+            .overlay(alignment: .leading) {
+                GeometryReader { geo in
+                    let clamped = min(max(fraction, 0), 1)
+                    Capsule()
+                        .fill(tint.gradient)
+                        .frame(width: geo.size.width * clamped)
+                        .animation(Theme.motion, value: clamped)
+                }
+            }
+            .frame(height: 4)
     }
 }
 
@@ -233,14 +412,23 @@ struct StatTile: View {
     let value: String
     let label: String
     var tint: Color = .primary
+    var icon: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(value)
-                .font(.system(size: 26, weight: .semibold, design: .rounded))
-                .foregroundStyle(tint)
-                .monospacedDigit()
-                .contentTransition(.numericText())
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(value)
+                    .font(.system(size: 26, weight: .semibold, design: .rounded))
+                    .foregroundStyle(tint)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(Theme.motion, value: value)
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(tint.opacity(0.8))
+                }
+            }
             Text(label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -248,7 +436,7 @@ struct StatTile: View {
     }
 }
 
-/// 上下行速率对。
+/// 上下行速率对（紧凑行内版）。速率高频变化：原地刷新，不做数字过渡。
 struct SpeedPair: View {
     let down: Int64?
     let up: Int64?
@@ -261,7 +449,43 @@ struct SpeedPair: View {
                 .foregroundStyle(Theme.up)
         }
         .font(.callout.monospacedDigit())
-        .contentTransition(.numericText())
+    }
+}
+
+/// hero 速率块：大数字 + 单位 + 色标图例（参考 stats Net 弹窗的 topValueView）。
+struct HeroSpeed: View {
+    let direction: Direction
+    let bps: Int64?
+
+    enum Direction { case down, up }
+
+    private var tint: Color { direction == .down ? Theme.down : Theme.up }
+    private var label: String { direction == .down ? "下行" : "上行" }
+    private var arrow: String { direction == .down ? "arrow.down" : "arrow.up" }
+
+    var body: some View {
+        let parts = Fmt.bpsParts(bps)
+        // 实时速率每轮轮询都变：数字直接原地刷新（对齐 stats 的做法），
+        // 不做 numericText 过渡——大数字每 3 秒滑一次是持续的视觉噪音。
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(parts.value)
+                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                Text(parts.unit)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 4) {
+                Image(systemName: arrow)
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(tint)
+                Text(label)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -329,13 +553,88 @@ struct EventRow: View {
         }
     }
 
-    /// 事件语义色：恢复/上线=绿，其余（离线/断网/异常）=橙。
+    /// 事件语义色：恢复/上线=绿，网络切换=蓝，其余（离线/断网/需认证/异常）=橙。
     static func color(for kind: AppEvent.Kind) -> Color {
-        kind == .deviceOnline || kind == .wanUp ? Theme.online : .orange
+        switch kind {
+        case .deviceOnline, .wanUp, .internetUp: Theme.online
+        case .networkChanged: Theme.down
+        default: .orange
+        }
     }
 }
 
-/// 速率折线图：下行蓝（可选渐变面积）+ 上行绿（可选），Y 轴速率标签。
+/// Wi-Fi 信号强度 4 档条（基于 RSSI）。
+struct SignalBarsView: View {
+    let bars: Int
+    var tint: Color {
+        switch bars {
+        case 4, 3: Theme.online
+        case 2: Theme.warn
+        default: .red
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(1...4, id: \.self) { idx in
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(idx <= bars ? tint : Color.primary.opacity(0.14))
+                    .frame(width: 3.5, height: CGFloat(4 + idx * 3))
+            }
+        }
+        .frame(height: 16, alignment: .bottom)
+    }
+}
+
+/// 公共/酒店网络安全体检单行：状态图标 + 标题 + 当前值 + 可选建议。
+struct PublicCheckRow: View {
+    let check: PublicNetworkCheck
+    var compact: Bool = false
+
+    private var icon: String {
+        switch check.level {
+        case .good: "checkmark.shield.fill"
+        case .caution: "exclamationmark.shield.fill"
+        case .warning: "lock.open.fill"
+        case .info: "info.circle.fill"
+        }
+    }
+
+    private var tint: Color {
+        switch check.level {
+        case .good: Theme.online
+        case .caution: Theme.warn
+        case .warning: .red
+        case .info: .secondary
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 2 : 4) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(compact ? .caption : .callout)
+                    .foregroundStyle(tint)
+                    .frame(width: 16)
+                Text(check.title)
+                    .font(compact ? .caption.weight(.medium) : .callout.weight(.medium))
+                Spacer(minLength: 8)
+                Text(check.value)
+                    .font(compact ? .caption : .callout)
+                    .foregroundStyle(check.level == .warning ? .red : .secondary)
+                    .lineLimit(1)
+            }
+            if !compact, let advice = check.advice {
+                Text(advice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 24)
+            }
+        }
+    }
+}
+
+/// 速率折线图：下行蓝（渐变面积）+ 上行绿（可选），Y 轴速率标签。
 /// 概览趋势 / 流量页 WAN 趋势 / 设备详情历史 / 菜单栏迷你图共用。
 struct SpeedChart: View {
     let points: [SpeedHistory.Point]
@@ -347,15 +646,19 @@ struct SpeedChart: View {
         Chart(points, id: \.at) { p in
             if showsArea {
                 AreaMark(x: .value("时间", p.at), y: .value("下行", p.downBps))
-                    .foregroundStyle(Theme.down.gradient.opacity(0.3))
+                    .foregroundStyle(.linearGradient(
+                        colors: [Theme.down.opacity(0.26), Theme.down.opacity(0.02)],
+                        startPoint: .top, endPoint: .bottom))
                     .interpolationMethod(.monotone)
             }
             LineMark(x: .value("时间", p.at), y: .value("下行", p.downBps))
                 .foregroundStyle(Theme.down)
+                .lineStyle(StrokeStyle(lineWidth: 1.5))
                 .interpolationMethod(.monotone)
             if showsUp {
                 LineMark(x: .value("时间", p.at), y: .value("上行", p.upBps))
                     .foregroundStyle(Theme.up)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5))
                     .interpolationMethod(.monotone)
             }
         }

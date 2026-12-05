@@ -2,8 +2,9 @@ import SwiftUI
 import Charts
 import AirScopeKit
 
-/// 设备页（核心页面）：搜索 + 在线/离线分组 + 排序 + 右键/双击改名 + 详情下钻。
-/// 列表选中态挂在共享 AppModel 上，其他页面点击设备会直接落到这里。
+/// 设备页（核心页面）：
+/// - 受管模式：搜索 + 在线/离线分组 + 排序 + 右键/双击改名 + 详情下钻
+/// - 非受管模式（酒店/公共 Wi-Fi）：诚实说明为何无局域网他机列表 + 本机完整连接档案 + 历史受管设备归档（只读参考）
 struct DevicesView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
@@ -53,10 +54,158 @@ struct DevicesView: View {
     }
 
     var body: some View {
+        if model.isUnmanagedMode {
+            unmanagedDevicesBody
+                .navigationTitle("设备")
+        } else {
+            managedDevicesBody
+        }
+    }
+
+    // MARK: - 非受管模式设备页
+
+    private var unmanagedDevicesBody: some View {
+        ScrollView {
+            VStack(spacing: Theme.gap) {
+                Card(title: "为什么看不到网络里的其他设备？", icon: "info.circle") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("当前处于非受管网络（如酒店、机场或咖啡馆的网页认证 Wi-Fi），AirScope 只能观测本机网络状态。")
+                            .font(.callout)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("无路由器后台管理接口，无法读取全网在线终端表。", systemImage: "wifi.router")
+                            Label("公共 Wi-Fi 通常开启了客户端隔离（AP Isolation），同网段设备互不可见。", systemImage: "shield.lefthalf.filled")
+                            Label("AirScope 坚持只读与隐私边界，不对公共网络进行侵入式扫描。", systemImage: "hand.raised")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                        HStack(spacing: 10) {
+                            Button {
+                                model.tryReconnectManagedRouter()
+                            } label: {
+                                Label("尝试连回受管路由器", systemImage: "arrow.clockwise")
+                            }
+                            .controlSize(.small)
+                            Spacer()
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+
+                thisMacCard
+
+                if !model.devices.isEmpty {
+                    Card(title: "历史受管网络档案（\(model.devices.count) 台 · 当前网络不可观测）",
+                         icon: "clock.arrow.circlepath") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("以下设备来自你此前连接的家庭/受管路由器历史记录，回到该网络后会自动恢复实时状态。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            ForEach(model.devices.prefix(8)) { record in
+                                HStack(spacing: 10) {
+                                    DeviceIconBlock(record: record, size: 26)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(record.displayName)
+                                            .font(.callout)
+                                            .lineLimit(1)
+                                        Text(record.device.mac.display)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Spacer()
+                                    Text("上次在线 \(Fmt.relative(record.lastSeen))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .opacity(0.75)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(Theme.pagePadding)
+        }
+    }
+
+    private var thisMacCard: some View {
+        let snap = model.localNetwork
+        let hostName = Host.current().localizedName ?? "本机 Mac"
+        return Card(title: "当前可观测设备 · 本机", icon: "laptopcomputer") {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.14))
+                        Image(systemName: "laptopcomputer")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .frame(width: 48, height: 48)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(hostName)
+                                .font(.headline)
+                            StatusCapsule(online: snap?.isConnectedToLAN == true)
+                        }
+                        HStack(spacing: 6) {
+                            if let iface = snap?.primaryInterface {
+                                Chip(text: iface, systemImage: snap?.isWiFi == true ? "wifi" : "cable.connector")
+                            }
+                            if let rnd = snap?.isMACRandomized {
+                                Chip(text: rnd ? "私有随机 MAC" : "硬件 MAC",
+                                     systemImage: rnd ? "eye.slash" : "exclamationmark.shield")
+                            }
+                            if let band = snap?.wifi?.band {
+                                Chip(text: band.rawValue)
+                            }
+                        }
+                    }
+                    Spacer()
+                    SpeedPair(down: model.activeDownBps, up: model.activeUpBps)
+                }
+
+                Divider()
+
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                    GridRow {
+                        Text("本机 IP").foregroundStyle(.secondary)
+                        if let ip = snap?.localIPv4 {
+                            CopyableText(text: ip)
+                        } else { Text("—") }
+                    }
+                    GridRow {
+                        Text("网卡 MAC").foregroundStyle(.secondary)
+                        if let mac = snap?.localMAC {
+                            CopyableText(text: mac.display)
+                        } else { Text("—") }
+                    }
+                    GridRow {
+                        Text("默认网关").foregroundStyle(.secondary)
+                        if let gw = snap?.gatewayIP {
+                            CopyableText(text: gw)
+                        } else { Text("—") }
+                    }
+                    if let sample = model.localTraffic {
+                        GridRow {
+                            Text("本会话累计").foregroundStyle(.secondary)
+                            Text("↓\(Fmt.bytes(sample.sessionDownBytes))  ↑\(Fmt.bytes(sample.sessionUpBytes))")
+                                .font(.callout.monospacedDigit())
+                        }
+                    }
+                }
+                .font(.callout)
+            }
+        }
+    }
+
+    // MARK: - 受管模式设备页（原样保留）
+
+    private var managedDevicesBody: some View {
         @Bindable var model = model
         // 主从分栏用 HSplitView：嵌套 NavigationSplitView 的内层列会被压到
         // 最小宽度，行内容坍缩成截断文本。
-        HSplitView {
+        return HSplitView {
             List(selection: $model.selectedDeviceMAC) {
                 Section("在线 · \(onlineSorted.count)") {
                     ForEach(onlineSorted) { row($0) }
@@ -76,6 +225,11 @@ struct DevicesView: View {
                         "还没有设备数据",
                         systemImage: "laptopcomputer.and.iphone",
                         description: Text(model.connectionState.isLive ? "正在等待首轮扫描…" : "请先连接路由器（见设置）"))
+                } else if filtered.isEmpty {
+                    ContentUnavailableView(
+                        "没有匹配的设备",
+                        systemImage: "magnifyingglass",
+                        description: Text("换个关键词试试，或清空搜索框"))
                 }
             }
             Group {
@@ -178,14 +332,15 @@ struct RenameSheet: View {
     }
 }
 
-/// 设备列表行：图标 + 名称/元信息 + 实时速率（下行蓝/上行绿）+ 状态点。
+/// 设备列表行：图标块 + 名称/元信息 + 实时速率（下行蓝/上行绿）。
+/// 在线/离线由分组标题区分，不再每行重复状态点；离线行整体降透明度。
 struct DeviceRow: View {
     let record: DeviceRegistry.Record
 
     var body: some View {
         HStack(spacing: 10) {
-            DeviceIcon(record: record)
-            VStack(alignment: .leading, spacing: 1) {
+            DeviceIconBlock(record: record, size: 28)
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(record.displayName)
                         .font(.callout.weight(.medium))
@@ -222,14 +377,13 @@ struct DeviceRow: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Theme.up.opacity(0.85))
                 }
-                StatusDot(color: Theme.online)
             } else {
                 Text(Fmt.relative(record.lastSeen) + " 在线")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
-                StatusDot(color: Theme.offline.opacity(0.4))
             }
         }
         .padding(.vertical, 2)
+        .opacity(record.device.isOnline ? 1 : 0.72)
     }
 }

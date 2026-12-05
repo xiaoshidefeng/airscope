@@ -51,6 +51,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 exit(0)
             }
         }
+        // 开发便利（UI 验收）：`-snapshotPopover <path>` 把菜单栏弹出面板的内容
+        // 渲染到离屏 NSPanel 截为 PNG（MenuBarExtra 无法用公开 API 程序化打开）。
+        if let i = CommandLine.arguments.firstIndex(of: "-snapshotPopover"),
+           i + 1 < CommandLine.arguments.count {
+            let path = CommandLine.arguments[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                let host = NSHostingView(rootView: MenuPopover().environment(AppModel.shared))
+                host.frame = NSRect(x: 0, y: 0, width: 320, height: 500)
+                host.frame.size = host.fittingSize
+                let panel = NSPanel(contentRect: host.frame,
+                                    styleMask: [.borderless, .titled], backing: .buffered, defer: false)
+                panel.contentView = host
+                panel.makeKeyAndOrderFront(nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { exit(2) }
+                    host.cacheDisplay(in: host.bounds, to: rep)
+                    guard let png = rep.representation(using: .png, properties: [:]) else { exit(3) }
+                    try? png.write(to: URL(fileURLWithPath: path))
+                    NSLog("AirScope: popover snapshot written to \(path)")
+                    exit(0)
+                }
+            }
+        }
         // LSUIElement（纯菜单栏）下 SwiftUI 不会自动呈现 WindowGroup；
         // 首启动把主窗口调到前台，用户关闭后仅保留菜单栏。
         DispatchQueue.main.async {
@@ -106,8 +129,11 @@ struct AirScopeApp: App {
                 .environment(model)
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: model.connectionState.isLive ? "wifi" : "wifi.slash")
-                Text("\(model.onlineCount)")
+                Image(systemName: model.menuBarSymbol)
+                if !model.menuBarLabel.isEmpty {
+                    Text(model.menuBarLabel)
+                        .monospacedDigit()
+                }
             }
         }
         .menuBarExtraStyle(.window)

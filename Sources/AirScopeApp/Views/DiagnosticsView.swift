@@ -2,9 +2,9 @@ import SwiftUI
 import Charts
 import AirScopeKit
 
-/// 诊断页：自检清单 + WAN 可用性 + 每小时流量分布 + 频段分布 +
-/// 掉线统计 + 新面孔 + 管理口延迟探测。全部基于本地数据（SQLite + 内存状态），
-/// 观测不到的时段如实说明，不编造覆盖率。
+/// 诊断页：
+/// - 受管模式：自检清单 + WAN 可用性 + 每小时流量分布 + 频段分布 + 掉线统计 + 新面孔 + 管理口延迟探测
+/// - 非受管模式（酒店/公共 Wi-Fi）：公共网络自检 + 当前网关延迟探测（直连不走代理）+ 网络参数/门户线索明细 + 安全体检
 struct DiagnosticsView: View {
     @Environment(AppModel.self) private var model
     @State private var data = AppModel.DiagnosticsData()
@@ -13,17 +13,32 @@ struct DiagnosticsView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: Theme.gap) {
-                selfCheckCard
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: Theme.gap) { wanCard; radioCard }
-                    VStack(spacing: Theme.gap) { wanCard; radioCard }
+                if model.isUnmanagedMode {
+                    unmanagedSelfCheckCard
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: Theme.gap) {
+                            latencyCard
+                            unmanagedNetworkParamsCard
+                        }
+                        VStack(spacing: Theme.gap) {
+                            latencyCard
+                            unmanagedNetworkParamsCard
+                        }
+                    }
+                    unmanagedSecurityAuditCard
+                } else {
+                    selfCheckCard
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: Theme.gap) { wanCard; radioCard }
+                        VStack(spacing: Theme.gap) { wanCard; radioCard }
+                    }
+                    hourlyCard
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: Theme.gap) { latencyCard; flappingCard }
+                        VStack(spacing: Theme.gap) { latencyCard; flappingCard }
+                    }
+                    newDevicesCard
                 }
-                hourlyCard
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: Theme.gap) { latencyCard; flappingCard }
-                    VStack(spacing: Theme.gap) { latencyCard; flappingCard }
-                }
-                newDevicesCard
             }
             .padding(Theme.pagePadding)
         }
@@ -41,7 +56,7 @@ struct DiagnosticsView: View {
         hasKeychain = KeychainStore.load() != nil
     }
 
-    // MARK: 自检
+    // MARK: 自检模型
 
     private struct CheckItem: Identifiable {
         let name: String
@@ -65,6 +80,200 @@ struct DiagnosticsView: View {
             }
         }
     }
+
+    // MARK: - 非受管模式诊断区块
+
+    private var unmanagedCheckItems: [CheckItem] {
+        var items: [CheckItem] = []
+        let snap = model.localNetwork
+
+        items.append(CheckItem(
+            name: "监控模式",
+            detail: model.monitoringMode.unmanagedReason?.title ?? "本机观测模式",
+            state: .ok
+        ))
+
+        if let snap, snap.isConnectedToLAN {
+            let cidr = snap.prefixLength.map { "/\($0)" } ?? ""
+            items.append(CheckItem(
+                name: "本机网络接口",
+                detail: "\(snap.primaryInterface ?? "—") · \(snap.localIPv4 ?? "—")\(cidr) · 网关 \(snap.gatewayIP ?? "—")",
+                state: .ok
+            ))
+        } else {
+            items.append(CheckItem(name: "本机网络接口", detail: "未获取到局域网 IPv4 地址", state: .fail))
+        }
+
+        let captive = model.effectiveCaptiveState
+        switch captive {
+        case .online:
+            let ms = model.internetProbe.latencyMs.map { String(format: " · %.0f ms", $0) } ?? ""
+            items.append(CheckItem(name: "外网与网页认证", detail: "外网已通\(ms)", state: .ok))
+        case .captiveRequired(_, let reason):
+            items.append(CheckItem(name: "外网与网页认证", detail: "需要网页认证（\(reason)）", state: .warn))
+        case .offline(let reason):
+            items.append(CheckItem(name: "外网与网页认证", detail: "外网不可达（\(reason)）", state: .fail))
+        case .unknown:
+            items.append(CheckItem(
+                name: "外网与网页认证",
+                detail: model.enableCaptiveProbe ? "尚未完成首轮检测" : "已在设置中关闭外网探测",
+                state: .warn
+            ))
+        }
+
+        if let wifi = snap?.wifi {
+            let st: CheckItem.State = wifi.signalBars >= 3 ? .ok : .warn
+            items.append(CheckItem(
+                name: "无线链路",
+                detail: "\(wifi.rssi) dBm（\(wifi.signalQualityLabel)）· SNR \(wifi.snr) dB · \(Int(wifi.txRateMbps.rounded())) Mbps",
+                state: st
+            ))
+            items.append(CheckItem(
+                name: "Wi-Fi 加密",
+                detail: wifi.security.rawValue,
+                state: wifi.security.isInsecure ? .warn : .ok
+            ))
+        }
+
+        if let snap {
+            if snap.proxyVPN.hasActiveTunnelOrProxy {
+                let conflict = captive.needsLogin || !captive.isOnline
+                items.append(CheckItem(
+                    name: "代理 / VPN",
+                    detail: conflict
+                        ? "\(snap.proxyVPN.summaryLabel)（认证受阻时建议临时关闭）"
+                        : snap.proxyVPN.summaryLabel,
+                    state: conflict ? .warn : .ok
+                ))
+            } else {
+                items.append(CheckItem(name: "代理 / VPN", detail: "直连（无系统代理或 VPN）", state: .ok))
+            }
+        }
+
+        items.append(CheckItem(
+            name: "本地数据库",
+            detail: model.hasStore ? "SQLite 正常" : "未打开，历史事件不可用",
+            state: model.hasStore ? .ok : .fail
+        ))
+
+        return items
+    }
+
+    private var unmanagedSelfCheckCard: some View {
+        Card(title: "公共网络自检", icon: "clipboard.check", trailing: {
+            HStack(spacing: 8) {
+                if model.effectiveCaptiveState.needsLogin {
+                    Button("打开认证页") { model.openCaptivePortal() }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                }
+                Button {
+                    model.recheckInternetNow()
+                } label: {
+                    Label(model.isProbingInternet ? "检测中…" : "重新检测", systemImage: "arrow.clockwise")
+                }
+                .controlSize(.small)
+                .disabled(model.isProbingInternet || !model.enableCaptiveProbe)
+            }
+        }) {
+            VStack(spacing: 8) {
+                ForEach(unmanagedCheckItems) { item in
+                    HStack(spacing: 8) {
+                        Image(systemName: item.icon)
+                            .foregroundStyle(item.tint)
+                        Text(item.name)
+                            .font(.callout.weight(.medium))
+                        Spacer()
+                        Text(item.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    private var unmanagedNetworkParamsCard: some View {
+        let snap = model.localNetwork
+        return Card(title: "网络参数与门户线索", icon: "doc.text.magnifyingglass") {
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
+                GridRow {
+                    Text("本机 IP").foregroundStyle(.secondary)
+                    if let ip = snap?.localIPv4 { CopyableText(text: ip) } else { Text("—") }
+                }
+                GridRow {
+                    Text("默认网关").foregroundStyle(.secondary)
+                    if let gw = snap?.gatewayIP { CopyableText(text: gw) } else { Text("—") }
+                }
+                GridRow {
+                    Text("子网掩码").foregroundStyle(.secondary)
+                    Text(snap?.subnetMask ?? "—").font(.callout.monospacedDigit())
+                }
+                GridRow {
+                    Text("DNS").foregroundStyle(.secondary)
+                    Text(snap?.dnsServers.isEmpty == false ? snap!.dnsServers.joined(separator: ", ") : "—")
+                        .font(.callout.monospaced())
+                        .lineLimit(2)
+                }
+                if let dhcp = snap?.dhcp {
+                    if let srv = dhcp.dhcpServer {
+                        GridRow {
+                            Text("DHCP 服务器").foregroundStyle(.secondary)
+                            Text(srv).font(.callout.monospacedDigit())
+                        }
+                    }
+                    if let rem = dhcp.remainingSeconds() {
+                        GridRow {
+                            Text("DHCP 剩余").foregroundStyle(.secondary)
+                            Text(Fmt.remaining(rem)).font(.callout.monospacedDigit())
+                        }
+                    }
+                }
+                if let stage = snap?.captiveHint?.stage {
+                    GridRow {
+                        Text("系统认证阶段").foregroundStyle(.secondary)
+                        let waiting = snap?.captiveHint?.waitingOnUI == true ? "（等待登录操作）" : ""
+                        Text("\(stage)\(waiting)")
+                    }
+                }
+                if let apiURL = snap?.captiveAPIURL {
+                    GridRow {
+                        Text("门户 API").foregroundStyle(.secondary)
+                        Text(apiURL.host ?? apiURL.absoluteString)
+                            .font(.caption.monospaced())
+                            .lineLimit(1)
+                    }
+                }
+                GridRow {
+                    Text("已配置家庭路由").foregroundStyle(.secondary)
+                    Text(model.currentHost)
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+        }
+    }
+
+    private var unmanagedSecurityAuditCard: some View {
+        Card(title: "安全与隐私体检", icon: "checkmark.shield") {
+            let checks = model.localNetwork?.securityChecks ?? []
+            if checks.isEmpty {
+                Text("暂无可评估的网络信息")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(checks) { check in
+                        PublicCheckRow(check: check)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 受管模式自检（原样保留）
 
     private var checkItems: [CheckItem] {
         var items: [CheckItem] = []
@@ -234,10 +443,12 @@ struct DiagnosticsView: View {
         }
     }
 
-    // MARK: 管理口延迟
+    // MARK: 网关/管理口延迟（受管与非受管共用）
 
     private var latencyCard: some View {
-        Card(title: "管理口延迟（\(model.currentHost)）", icon: "speedometer") {
+        let target = model.latencyTargetHost ?? "无网关"
+        let titlePrefix = model.isUnmanagedMode ? "当前网关延迟" : "管理口延迟"
+        return Card(title: "\(titlePrefix)（\(target)）", icon: "speedometer") {
             VStack(alignment: .leading, spacing: 8) {
                 if let s = model.latency.stats() {
                     HStack(alignment: .firstTextBaseline, spacing: 16) {
@@ -253,15 +464,20 @@ struct DiagnosticsView: View {
                             .font(.caption2)
                             .foregroundStyle(.orange)
                     }
+                } else if model.latencyTargetHost == nil {
+                    Text("当前未检测到默认网关，无法测量局域网延迟。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
                 } else if model.latency.samples.isEmpty {
-                    Text("探测中…（每 5 秒向路由器管理口发一次 HTTP 请求，2 秒超时；离开本页即停）")
+                    Text("探测中…（每 5 秒直连测一次局域网网关延迟，绕过代理，离开本页即停）")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
                 } else {
-                    Text("全部探测失败：路由器管理口不可达")
+                    Text("网关未响应 HTTP/53/443 探测（部分酒店网关可能屏蔽了局域网端口访问）")
                         .font(.callout)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Theme.warn)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
                 }
             }
@@ -331,7 +547,7 @@ struct DiagnosticsView: View {
                 VStack(spacing: 6) {
                     ForEach(fresh.prefix(6)) { record in
                         HStack(spacing: 8) {
-                            DeviceIcon(record: record)
+                            DeviceIconBlock(record: record, size: 26)
                             Text(record.displayName)
                                 .font(.callout)
                                 .lineLimit(1)
