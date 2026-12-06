@@ -17,7 +17,8 @@ extension AppModel {
         case .managed:
             return nil
         case .auto:
-            // 1. 系统已识别出网页认证门户（DHCP Option 114 / CaptiveNetwork WaitingOnUI）
+            // 1. 系统已明确观测到网页认证门户（CaptiveNetwork WaitingOnUI / DHCP 下发门户 API）。
+            //    只认强信号：Stage 停在 Evaluate 不算——家庭网络也会如此。
             if snapshot.captiveHint?.indicatesPortalNetwork == true || snapshot.captiveAPIURL != nil {
                 return .captivePortalDetected
             }
@@ -26,9 +27,13 @@ extension AppModel {
             if snapshot.matchesConfiguredRouterHost(host) == .differentSubnet {
                 return .differentNetwork(gateway: snapshot.gatewayIP ?? "未知网关", configuredHost: host)
             }
-            // 3. 若此前已经因路由器不可达降级为本机观测，保持降级直到网络发生变化（由 NWPathMonitor 重置）
-            if case .unmanaged(.routerUnreachable) = monitoringMode {
-                return .routerUnreachable
+            // 3. 受管路由器连不上（或配置有误）达到降级条件：切到本机观测，但后台仍按退避
+            //    节奏继续探测，恢复即自动切回——不再"一旦降级就粘住直到网络变化"。
+            if routerRetry.shouldFallBack, let issue = routerRetry.issue {
+                // 自己的外网探测已确认要网页登录（如酒店网关恰巧也是 192.168.1.1）：
+                // 这是门户网络，该给"打开认证页"，而不是让人去核对路由器地址
+                if internetProbe.state.needsLogin { return .captivePortalDetected }
+                return .routerUnavailable(issue)
             }
             return nil
         }
@@ -124,12 +129,8 @@ extension AppModel {
             if hint.waitingOnUI {
                 return .captiveRequired(portalURL: nil, reason: "系统检测到此网络需要网页登录")
             }
-            if let stage = hint.stage?.lowercased() {
-                if stage == "online" { return .online }
-                if stage == "evaluate" || stage == "probe" {
-                    return .captiveRequired(portalURL: nil, reason: "系统正在评估网页认证状态（可点击下方按钮检测或打开登录页）")
-                }
-            }
+            if let stage = hint.stage?.lowercased(), stage == "online" { return .online }
+            // Evaluate / Probe 没有结论：家庭网络也会长期停在这里，不能据此报"需网页认证"
         }
         return .unknown
     }
@@ -157,11 +158,31 @@ extension AppModel {
         if isUnmanagedMode {
             guard localNetwork?.isConnectedToLAN == true else { return "未接入网络" }
             if effectiveCaptiveState.needsLogin { return "需网页认证" }
+            // 路由器没连上时不能只报"在线"：外网通 ≠ 受管监控正常
+            if case .routerUnavailable = monitoringMode.unmanagedReason { return "本机观测 · 路由器未连接" }
             if effectiveCaptiveState.isOnline { return "本机观测 · 在线" }
             if case .offline = effectiveCaptiveState { return "外网受限" }
             return "本机观测"
         }
         return connectionState.label
+    }
+
+    /// 侧栏用的短状态。侧栏可以拖得很窄，放不下完整句子；
+    /// 完整原因与修复入口在概览卡片和菜单栏弹窗里。
+    var statusSummaryShortLabel: String {
+        if isUnmanagedMode {
+            guard localNetwork?.isConnectedToLAN == true else { return "未接入网络" }
+            if effectiveCaptiveState.needsLogin { return "需网页认证" }
+            if case .offline = effectiveCaptiveState { return "外网受限" }
+            if case .routerUnavailable = monitoringMode.unmanagedReason { return "路由器未连接" }
+            return "本机观测"
+        }
+        return switch connectionState {
+        case .connected: "已连接"
+        case .connecting: "连接中…"
+        case .reconnecting: "重连中…"
+        case .failed, .disconnected: "未连接路由器"
+        }
     }
 
     /// 统一状态色（侧栏圆点与菜单栏圆点共用）。
@@ -170,11 +191,19 @@ extension AppModel {
             guard localNetwork?.isConnectedToLAN == true else { return .red }
             if effectiveCaptiveState.needsLogin { return Theme.warn }
             if case .offline = effectiveCaptiveState { return Theme.warn }
+            if case .routerUnavailable = monitoringMode.unmanagedReason { return Theme.warn }
             return effectiveCaptiveState.isOnline ? Theme.online : Theme.down
         }
         if connectionState.isLive { return Theme.online }
         if case .failed = connectionState { return .red }
         return Theme.warn
+    }
+
+    /// 非受管模式下若是因为"路由器没连上"而降级（如密码没设置），返回其归因；
+    /// 设备 / 流量 / Wi-Fi 页据此说真实原因，不套用"酒店/公共 Wi-Fi"的说法。
+    var routerUnavailableIssue: ConnectionIssue? {
+        if case .routerUnavailable(let issue)? = monitoringMode.unmanagedReason { return issue }
+        return nil
     }
 
     // MARK: 开发验收模式（-simulateHotel 1 / -simulateHotelOnline 1）

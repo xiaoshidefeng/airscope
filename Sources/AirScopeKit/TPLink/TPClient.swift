@@ -4,6 +4,8 @@ import Foundation
 public enum TPError: Error, Equatable, Sendable {
     case unreachable(String)
     case authFailed(detail: String?)
+    /// 没有可用的管理密码（钥匙串里未保存）。这是本地配置问题而非路由器拒绝：不发请求。
+    case passwordMissing
     case sessionExpired
     case invalidRequest(code: Int)
     case invalidResponse(String)
@@ -16,7 +18,9 @@ extension TPError: LocalizedError {
         case .unreachable(let m):
             "无法连接路由器：\(m)"
         case .authFailed(let detail):
-            "登录被拒绝（密码为空或不正确）\(detail.map { "：\($0)" } ?? "")"
+            "登录被拒绝（密码不正确）\(detail.map { "：\($0)" } ?? "")"
+        case .passwordMissing:
+            "未设置路由器管理密码（钥匙串中没有保存）"
         case .sessionExpired:
             "会话已过期，正在重新登录"
         case .invalidRequest(let code):
@@ -86,7 +90,7 @@ public actor TPClient {
     /// 登录并缓存 stok。失败抛 authFailed。
     public func login() async throws {
         let password = try await passwordProvider()
-        guard !password.isEmpty else { throw TPError.authFailed(detail: "密码为空") }
+        guard !password.isEmpty else { throw TPError.passwordMissing }
 
         let encoded = TPSecurity.encodePassword(password)
         let body: [String: Any] = ["method": "do", "login": ["password": encoded]]

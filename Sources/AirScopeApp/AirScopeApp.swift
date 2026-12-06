@@ -35,11 +35,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                    let cg = CGWindowListCreateImage(.null, .optionIncludingWindow,
                                                     CGWindowID(win.windowNumber), [.bestResolution]) {
                     let rep = NSBitmapImageRep(cgImage: cg)
-                    if let png = rep.representation(using: .png, properties: [:]) {
+                    if !AppDelegate.isBlank(rep),
+                       let png = rep.representation(using: .png, properties: [:]) {
                         try? png.write(to: URL(fileURLWithPath: path))
                         NSLog("AirScope: snapshot(cg) written to \(path)")
                         exit(0)
                     }
+                    // 显示器休眠 / 窗口不在当前空间时截到的是纯黑图：退回离屏渲染
+                    NSLog("AirScope: snapshot(cg) is blank → fallback to cacheDisplay")
                 }
                 guard let win = NSApp.windows.first(where: { $0.contentViewController != nil }),
                       let content = win.contentView,
@@ -82,6 +85,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 window.makeKeyAndOrderFront(nil)
             }
         }
+    }
+
+    /// 纯黑判定（稀疏采样）：显示器休眠或窗口不在当前空间时，按窗口 ID 截屏得到的是全黑图。
+    private static func isBlank(_ rep: NSBitmapImageRep) -> Bool {
+        let step = max(1, min(rep.pixelsWide, rep.pixelsHigh) / 24)
+        var y = 0
+        while y < rep.pixelsHigh {
+            var x = 0
+            while x < rep.pixelsWide {
+                if let c = rep.colorAt(x: x, y: y), c.brightnessComponent > 0.02 { return false }
+                x += step
+            }
+            y += step
+        }
+        return true
     }
 
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

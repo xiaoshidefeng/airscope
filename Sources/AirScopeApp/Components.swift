@@ -86,6 +86,36 @@ enum Fmt {
         let remHours = hours % 24
         return remHours > 0 ? "\(days) 天 \(remHours) 小时" : "\(days) 天"
     }
+
+    /// 同步时刻：当天只显示时分秒；跨天带上日期。
+    /// 断连几天后只显示「23:23:56」会被读成"刚刚才同步过"。
+    static func syncStamp(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) {
+            return date.formatted(.dateTime.hour().minute().second())
+        }
+        if calendar.isDate(date, equalTo: Date(), toGranularity: .year) {
+            return date.formatted(.dateTime.month().day().hour().minute())
+        }
+        return date.formatted(.dateTime.year().month().day().hour().minute())
+    }
+}
+
+/// 打开设置窗口（菜单栏弹窗 / 概览卡片 / 侧栏共用）。
+/// LSUIElement 下直接调环境动作偶发"开了但在别的应用后面"：先激活 App，再兜底置前。
+@MainActor
+func openSettingsWindow(_ action: OpenSettingsAction) {
+    NSApp.activate(ignoringOtherApps: true)
+    action()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        NSApp.activate(ignoringOtherApps: true)
+        if let win = NSApp.windows.first(where: {
+            $0.title == "设置"
+                || $0.identifier?.rawValue.lowercased().contains("settings") == true
+        }) {
+            win.makeKeyAndOrderFront(nil)
+        }
+    }
 }
 
 /// 剪贴板（设备详情复制 IP/MAC 用）。
@@ -311,6 +341,162 @@ struct SectionHeader: View {
     }
 }
 
+/// 路由器连不上时的说明与修复入口（菜单栏弹窗紧凑版 / 概览卡片完整版共用）。
+/// 说清「是什么问题、接下来会怎样、点哪里修」；用"已持续多久"代替"已重试 N 次"这种内部计数。
+struct RouterIssueView: View {
+    @Environment(AppModel.self) private var model
+
+    let issue: ConnectionIssue
+    /// true = 本机观测期间的路由器降级说明（此时不提供"改为仅观测本机"）。
+    var isDegraded = false
+    /// 菜单栏弹窗用：说明限 3 行、不展示技术细节。
+    var compact = false
+    /// 受管模式的头部/卡片标题已经显示了 issue.title 时关掉，避免同一句话连出两遍。
+    var showsTitle = true
+    var onOpenSettings: () -> Void
+    var onUseLocalOnly: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if showsTitle {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Theme.warn)
+                    Text(issue.title)
+                        .font(.caption.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+            }
+            Text(issue.explanation)
+                .font(compact ? .caption : .callout)
+                .foregroundStyle(showsTitle ? .secondary : .primary)
+                .lineLimit(compact ? 3 : nil)
+                .fixedSize(horizontal: false, vertical: true)
+            if !compact, let detail = issue.technicalDetail, !issue.explanation.contains(detail) {
+                Text(detail)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+            }
+
+            // 重试是透明的：告诉用户后台还在试、下次什么时候试，而不是让人猜"是不是卡死了"
+            // （管理地址非法时没有轮询循环在跑：既不会自动重试，"立即重试"也无事可做）
+            if issue.kind != .invalidHost {
+                HStack(spacing: 6) {
+                    if let progress = progressLine {
+                        Label(progress, systemImage: "clock")
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if model.isConnectingToRouter {
+                        Text("正在重试…")
+                            .foregroundStyle(Theme.warn)
+                    } else if let wait = model.routerRetry.timeUntilAttempt(), wait > 0.5 {
+                        Text("\(Fmt.remaining(wait))后自动重试")
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            }
+
+            HStack(spacing: 8) {
+                // 修复入口与"立即重试"谁是主按钮，取决于这个问题重试能不能自愈
+                if issue.fix == .enterPassword {
+                    fixButton(prominent: true)
+                    if issue.kind != .invalidHost { retryButton(prominent: false) }
+                } else if issue.kind == .invalidHost {
+                    fixButton(prominent: true)
+                } else {
+                    retryButton(prominent: true)
+                    fixButton(prominent: false)
+                }
+            }
+            if !isDegraded, let onUseLocalOnly {
+                Button(action: onUseLocalOnly) {
+                    Label("改为仅观测本机", systemImage: "laptopcomputer")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .foregroundStyle(.secondary)
+                .help("不再尝试连接路由器，只监控本机网卡；随时可在设置中改回")
+            }
+        }
+        .padding(10)
+        .background(Theme.warn.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    /// 重连中显示第几次；失败态（或已降级）显示已持续多久。刚失败几秒时不显示，避免噪音。
+    private var progressLine: String? {
+        let reconnecting: Int? = if case .reconnecting(let n) = model.connectionState { n } else { nil }
+        if let since = model.routerRetry.failingSince {
+            let age = Date().timeIntervalSince(since)
+            if isDegraded || reconnecting == nil {
+                return age >= 10 ? "已持续 \(Fmt.remaining(age))" : nil
+            }
+        }
+        return reconnecting.map { "正在重连（第 \($0) 次）" }
+    }
+
+    private func retryButton(prominent: Bool) -> some View {
+        Button {
+            model.retryRouterNow()
+        } label: {
+            Label("立即重试", systemImage: "arrow.clockwise")
+                .font(.caption.weight(.medium))
+                .frame(maxWidth: .infinity)
+        }
+        .controlSize(.small)
+        .buttonStyle(prominent ? AnyPrimitiveButtonStyle(.borderedProminent) : AnyPrimitiveButtonStyle(.bordered))
+        .disabled(model.isConnectingToRouter)
+    }
+
+    private func fixButton(prominent: Bool) -> some View {
+        Button(action: onOpenSettings) {
+            Label(issue.actionTitle, systemImage: issue.fix == .enterPassword ? "key" : "gearshape")
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+        }
+        .controlSize(.small)
+        .buttonStyle(prominent ? AnyPrimitiveButtonStyle(.borderedProminent) : AnyPrimitiveButtonStyle(.bordered))
+    }
+}
+
+/// 按主次切换按钮样式用（SwiftUI 的按钮样式是具体类型，三元表达式需要擦除）。
+private struct AnyPrimitiveButtonStyle: PrimitiveButtonStyle {
+    private let makeBody: (Configuration) -> AnyView
+
+    init(_ style: some PrimitiveButtonStyle) {
+        makeBody = { AnyView(style.makeBody(configuration: $0)) }
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        makeBody(configuration)
+    }
+}
+
+/// 受管数据过期提示：断连后设备与速率都停在最后一次同步，明确标出时刻而不是冒充实时。
+/// lastSync 为 nil（本次运行还没同步过）时直接不显示——没有旧数据需要交代。
+struct StaleDataNote: View {
+    let lastSync: Date?
+    /// 菜单栏弹窗用的小号版。
+    var compact = false
+
+    var body: some View {
+        if let lastSync {
+            Label("数据停留在 \(Fmt.syncStamp(lastSync))，路由器断开期间未更新",
+                  systemImage: "clock.arrow.circlepath")
+                .font(compact ? .caption2 : .caption)
+                .foregroundStyle(.tertiary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 /// 占比条：track + 按比例填充，随数值平滑变化。
 /// 设备排行 / 活跃设备行用（参考 NetworkMonitor 的 capsule bar）。
 struct ShareBar: View {
@@ -465,6 +651,8 @@ struct HeroSpeed: View {
 
     var body: some View {
         let parts = Fmt.bpsParts(bps)
+        // 无数据（受管数据过期）时占位符用弱化色：语义色的大横线看起来像一条空进度条
+        let valueTint: AnyShapeStyle = bps == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(tint)
         // 实时速率每轮轮询都变：数字直接原地刷新（对齐 stats 的做法），
         // 不做 numericText 过渡——大数字每 3 秒滑一次是持续的视觉噪音。
         VStack(alignment: .leading, spacing: 4) {
@@ -472,7 +660,7 @@ struct HeroSpeed: View {
                 Text(parts.value)
                     .font(.system(size: 22, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(tint)
+                    .foregroundStyle(valueTint)
                 Text(parts.unit)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -480,7 +668,7 @@ struct HeroSpeed: View {
             HStack(spacing: 4) {
                 Image(systemName: arrow)
                     .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(tint)
+                    .foregroundStyle(valueTint)
                 Text(label)
                     .font(.caption2)
                     .foregroundStyle(.secondary)

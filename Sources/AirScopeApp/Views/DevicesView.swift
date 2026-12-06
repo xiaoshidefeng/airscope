@@ -7,6 +7,7 @@ import AirScopeKit
 /// - 非受管模式（酒店/公共 Wi-Fi）：诚实说明为何无局域网他机列表 + 本机完整连接档案 + 历史受管设备归档（只读参考）
 struct DevicesView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openSettings) private var openSettingsAction
     @State private var query = ""
     @State private var showOffline = true
     @State private var sort: DeviceSort = .name
@@ -69,23 +70,43 @@ struct DevicesView: View {
             VStack(spacing: Theme.gap) {
                 Card(title: "为什么看不到网络里的其他设备？", icon: "info.circle") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("当前处于非受管网络（如酒店、机场或咖啡馆的网页认证 Wi-Fi），AirScope 只能观测本机网络状态。")
-                            .font(.callout)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label("无路由器后台管理接口，无法读取全网在线终端表。", systemImage: "wifi.router")
-                            Label("公共 Wi-Fi 通常开启了客户端隔离（AP Isolation），同网段设备互不可见。", systemImage: "shield.lefthalf.filled")
-                            Label("AirScope 坚持只读与隐私边界，不对公共网络进行侵入式扫描。", systemImage: "hand.raised")
+                        if let issue = model.routerUnavailableIssue {
+                            // 路由器没连上（如密码没设置）：说真实原因，不套用"酒店 Wi-Fi"的说法
+                            Text("路由器尚未连接，暂时只能观测本机。AirScope 只读取 macOS 本地网络状态，不向路由器后台发请求。")
+                                .font(.callout)
+                            Text(issue.explanation)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("当前处于非受管网络（如酒店、机场或咖啡馆的网页认证 Wi-Fi），AirScope 只能观测本机网络状态。")
+                                .font(.callout)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label("无路由器后台管理接口，无法读取全网在线终端表。", systemImage: "wifi.router")
+                                Label("公共 Wi-Fi 通常开启了客户端隔离（AP Isolation），同网段设备互不可见。", systemImage: "shield.lefthalf.filled")
+                                Label("AirScope 坚持只读与隐私边界，不对公共网络进行侵入式扫描。", systemImage: "hand.raised")
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
 
                         HStack(spacing: 10) {
+                            // 凭据问题的修复入口是主按钮：比"连回路由器"更可能一步解决
+                            if let issue = model.routerUnavailableIssue, issue.fix == .enterPassword {
+                                Button {
+                                    openSettingsWindow(openSettingsAction)
+                                } label: {
+                                    Label(issue.actionTitle, systemImage: "key")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
                             Button {
                                 model.tryReconnectManagedRouter()
                             } label: {
                                 Label("尝试连回受管路由器", systemImage: "arrow.clockwise")
                             }
                             .controlSize(.small)
+                            .disabled(model.isConnectingToRouter)
                             Spacer()
                         }
                         .padding(.top, 2)
@@ -98,7 +119,9 @@ struct DevicesView: View {
                     Card(title: "历史受管网络档案（\(model.devices.count) 台 · 当前网络不可观测）",
                          icon: "clock.arrow.circlepath") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("以下设备来自你此前连接的家庭/受管路由器历史记录，回到该网络后会自动恢复实时状态。")
+                            Text(model.routerUnavailableIssue == nil
+                                 ? "以下设备来自你此前连接的家庭/受管路由器历史记录，回到该网络后会自动恢复实时状态。"
+                                 : "以下设备来自此前连接受管路由器时的历史记录，路由器重新连上后会自动恢复实时状态。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             ForEach(model.devices.prefix(8)) { record in

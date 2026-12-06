@@ -25,19 +25,9 @@ struct MenuPopover: View {
         }
     }
 
-    /// 打开设置（macOS 14+ openSettings 环境动作 + activate 置前兜底）。
+    /// 打开设置（macOS 14+ openSettings 环境动作 + activate 置前兜底，见 openSettingsWindow）。
     private func openSettings() {
-        NSApp.activate(ignoringOtherApps: true)
-        openSettingsAction()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            NSApp.activate(ignoringOtherApps: true)
-            if let win = NSApp.windows.first(where: {
-                $0.title == "设置"
-                    || $0.identifier?.rawValue.lowercased().contains("settings") == true
-            }) {
-                win.makeKeyAndOrderFront(nil)
-            }
-        }
+        openSettingsWindow(openSettingsAction)
     }
 
     var body: some View {
@@ -47,8 +37,11 @@ struct MenuPopover: View {
 
             if model.isUnmanagedMode {
                 unmanagedBannerIfNeeded
-            } else if let issue = managedIssueBanner {
-                managedIssueView(issue)
+                routerUnavailableBannerIfNeeded
+            } else if let issue = managedIssue {
+                // 状态行已经显示了 issue.title，横幅里不再重复
+                RouterIssueView(issue: issue, compact: true, showsTitle: false, onOpenSettings: openSettings,
+                                onUseLocalOnly: { model.setModePreference(.localOnly) })
             }
 
             heroSpeeds
@@ -132,8 +125,9 @@ struct MenuPopover: View {
                 }
             }
             Spacer()
-            if let sync = model.lastSync {
-                Text(sync.formatted(.dateTime.hour().minute().second()))
+            // 受管模式看路由器的同步时间：降级期间本机观测也会刷新 lastSync，不代表受管数据是新的
+            if let sync = model.isUnmanagedMode ? model.lastSync : model.lastRouterSync {
+                Text(Fmt.syncStamp(sync))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .monospacedDigit()
@@ -244,47 +238,20 @@ struct MenuPopover: View {
 
     // MARK: 受管模式连接异常横幅
 
-    private var managedIssueBanner: (reason: String, detail: String?)? {
+    /// 受管模式下连不上时才出现。带上真实归因（密码没设置 ≠ 连不上），
+    /// 文案、进度与修复按钮都由 RouterIssueView 负责。
+    private var managedIssue: ConnectionIssue? {
         guard !model.connectionState.isLive, !model.useMock else { return nil }
-        switch model.connectionState {
-        case .failed(let msg):
-            return (msg, nil)
-        case .reconnecting(let n):
-            return ("正在重连（第 \(n) 次尝试）", model.lastPollError)
-        default:
-            return model.lastPollError.map { ($0, nil) }
-        }
+        return model.connectionIssue
     }
 
-    private func managedIssueView(_ issue: (reason: String, detail: String?)) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(Theme.warn)
-                Text(issue.reason)
-                    .font(.caption)
-                    .lineLimit(2)
-                Spacer()
-            }
-            if let detail = issue.detail, detail != issue.reason {
-                Text(detail)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            Button {
-                openSettings()
-            } label: {
-                Label("检查路由器设置", systemImage: "gearshape")
-                    .font(.caption.weight(.medium))
-                    .frame(maxWidth: .infinity)
-            }
-            .controlSize(.small)
-            .buttonStyle(.borderedProminent)
+    /// 路由器降级期间：本机观测照常进行，但必须说明"路由器为什么没连上、怎么修"，
+    /// 不能只显示成"非受管网络"让人以为是离开了家庭网络。
+    @ViewBuilder
+    private var routerUnavailableBannerIfNeeded: some View {
+        if case .routerUnavailable(let issue)? = model.monitoringMode.unmanagedReason {
+            RouterIssueView(issue: issue, isDegraded: true, compact: true, onOpenSettings: openSettings)
         }
-        .padding(10)
-        .background(Theme.warn.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     // MARK: Hero 速率
@@ -296,10 +263,13 @@ struct MenuPopover: View {
                 SectionHeader(title: "本机实时速率 (\(iface))",
                               detail: model.localTraffic.map { "↓\(Fmt.bytes($0.sessionDownBytes))" })
             }
+            // 受管数据过期时传 nil：显示「—」，而不是断连前冻结的旧速率
+            let down: Int64? = model.isUnmanagedMode ? model.activeDownBps : model.liveDownBps
+            let up: Int64? = model.isUnmanagedMode ? model.activeUpBps : model.liveUpBps
             HStack(alignment: .top) {
-                HeroSpeed(direction: .down, bps: model.activeDownBps)
+                HeroSpeed(direction: .down, bps: down)
                 Spacer()
-                HeroSpeed(direction: .up, bps: model.activeUpBps)
+                HeroSpeed(direction: .up, bps: up)
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 2)
@@ -444,8 +414,14 @@ struct MenuPopover: View {
 
     private var deviceSection: some View {
         VStack(spacing: 6) {
+            // 断连后列表是最后一次同步的旧快照：计数与速率都不再冒充实时值，标出数据停留的时刻
             SectionHeader(title: "活跃设备",
-                          detail: "\(model.onlineCount) 在线 · \(model.offlineCount) 离线")
+                          detail: model.isManagedDataStale && model.lastRouterSync != nil
+                              ? "数据已过期"
+                              : "\(model.onlineCount) 在线 · \(model.offlineCount) 离线")
+            if model.isManagedDataStale {
+                StaleDataNote(lastSync: model.lastRouterSync, compact: true)
+            }
             if model.topTrafficDevices.isEmpty {
                 Text(model.connectionState.isLive ? "正在等待扫描…" : "未连接路由器")
                     .font(.caption)
@@ -455,7 +431,7 @@ struct MenuPopover: View {
             } else {
                 VStack(spacing: 1) {
                     ForEach(model.topTrafficDevices) { record in
-                        DevicePopoverRow(record: record) {
+                        DevicePopoverRow(record: record, showsSpeed: !model.isManagedDataStale) {
                             model.openDevice(record.id)
                             openMainWindow()
                         }
@@ -490,8 +466,10 @@ struct MenuPopover: View {
 
 /// 弹窗设备行：图标块 + 名称 + 实时下行（总上下行已在 hero 区完整呈现，
 /// 行内只保留主指标避免挤压名称），点击下钻设备详情。
+/// showsSpeed = false（受管数据过期）时速率显示为「—」。
 struct DevicePopoverRow: View {
     let record: DeviceRegistry.Record
+    var showsSpeed = true
     let action: () -> Void
 
     @State private var hovering = false
@@ -504,9 +482,9 @@ struct DevicePopoverRow: View {
                     .font(.callout)
                     .lineLimit(1)
                 Spacer()
-                Text("↓\(Fmt.bps(record.device.downloadSpeed))")
+                Text(showsSpeed ? "↓\(Fmt.bps(record.device.downloadSpeed))" : "—")
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(Theme.down.opacity(0.85))
+                    .foregroundStyle(showsSpeed ? AnyShapeStyle(Theme.down.opacity(0.85)) : AnyShapeStyle(.tertiary))
                     .contentTransition(.numericText())
                     .animation(Theme.motion, value: Fmt.bps(record.device.downloadSpeed))
                 Image(systemName: "chevron.right")

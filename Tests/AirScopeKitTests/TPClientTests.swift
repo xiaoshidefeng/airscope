@@ -96,6 +96,21 @@ struct TPClientTests {
         #expect(await client.isAuthenticated == false)
     }
 
+    @Test("密码为空：不发请求，直接抛 passwordMissing（本地配置问题，非路由器拒绝）")
+    func emptyPassword() async throws {
+        MockURLProtocol.handler = { _ in
+            Issue.record("密码为空时不应发出登录请求")
+            return (500, Data())
+        }
+        let client = try TPClient(host: "router.test", port: 80, timeout: 2,
+                                  passwordProvider: { "" },
+                                  session: MockURLProtocol.makeSession())
+        await #expect(throws: TPError.passwordMissing) {
+            try await client.login()
+        }
+        #expect(await client.isAuthenticated == false)
+    }
+
     // MARK: 会话过期重放
 
     @Test("stok 过期（-40401）：自动重登录并重放原请求")

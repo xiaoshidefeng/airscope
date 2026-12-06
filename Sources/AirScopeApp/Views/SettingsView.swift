@@ -89,7 +89,7 @@ struct SettingsView: View {
                             .font(.callout)
                             .foregroundStyle(Theme.online)
                     } else {
-                        Label("未设置——在上方输入密码后点“保存并重连”",
+                        Label("未设置——在上方输入密码后点“保存并应用”",
                               systemImage: "exclamationmark.circle.fill")
                             .font(.callout)
                             .foregroundStyle(.orange)
@@ -115,7 +115,8 @@ struct SettingsView: View {
                     Text("5 秒").tag(5.0)
                     Text("10 秒").tag(10.0)
                 }
-                Text("上次同步：\(model.lastSync.map { $0.formatted(.dateTime.hour().minute().second()) } ?? "—")")
+                // 受管模式看路由器的同步时间（降级期间本机观测也会刷新 lastSync）；跨天要带日期
+                Text("上次同步：\((model.isUnmanagedMode ? model.lastSync : model.lastRouterSync).map(Fmt.syncStamp) ?? "—")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

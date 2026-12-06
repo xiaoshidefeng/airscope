@@ -7,6 +7,7 @@ import AirScopeKit
 /// - 非受管模式（酒店/公共 Wi-Fi）：本机网卡实时速率 + 本会话累计/错误计数 + 本机趋势 + 排行不可用说明
 struct TrafficView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openSettings) private var openSettingsAction
 
     @State private var rankMode: RankMode = .session
 
@@ -88,23 +89,38 @@ struct TrafficView: View {
     }
 
     private var unmanagedRankingNotice: some View {
-        Card(title: "多设备流量排行", icon: "chart.bar.fill") {
+        // 路由器没连上（如密码没设置）时说真实原因，不套用"离开家庭网络"的说法
+        let routerIssue = model.routerUnavailableIssue
+        return Card(title: "多设备流量排行", icon: "chart.bar.fill") {
             HStack(spacing: 12) {
                 Image(systemName: "info.circle")
                     .font(.title3)
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("非受管网络下无法统计其他设备的带宽占用")
+                    Text(routerIssue == nil
+                         ? "非受管网络下无法统计其他设备的带宽占用"
+                         : "路由器未连接，暂时无法统计其他设备的带宽占用")
                         .font(.callout.weight(.medium))
-                    Text("设备级带宽排行需要登录受管路由器后台获取；回到家庭路由器网络后将自动恢复。")
+                    Text(routerIssue?.explanation
+                         ?? "设备级带宽排行需要登录受管路由器后台获取；回到家庭路由器网络后将自动恢复。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if let routerIssue, routerIssue.fix == .enterPassword {
+                    Button {
+                        openSettingsWindow(openSettingsAction)
+                    } label: {
+                        Label(routerIssue.actionTitle, systemImage: "key")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
                 Button("尝试连回路由器") {
                     model.tryReconnectManagedRouter()
                 }
                 .controlSize(.small)
+                .disabled(model.isConnectingToRouter)
             }
         }
     }
@@ -114,12 +130,18 @@ struct TrafficView: View {
     /// 实时速率 hero：下行/上行并列大数字（与概览、菜单栏同一套排版）。
     private var heroCard: some View {
         Card(title: "WAN 实时速率", icon: "arrow.up.arrow.down") {
-            HStack(alignment: .top, spacing: 24) {
-                HeroSpeed(direction: .down, bps: model.totalDown)
-                Divider()
-                    .frame(height: 44)
-                HeroSpeed(direction: .up, bps: model.totalUp)
-                Spacer()
+            VStack(alignment: .leading, spacing: 6) {
+                // 数据过期时为 nil → 显示「—」，不把断连前冻结的旧速率当实时值
+                HStack(alignment: .top, spacing: 24) {
+                    HeroSpeed(direction: .down, bps: model.liveDownBps)
+                    Divider()
+                        .frame(height: 44)
+                    HeroSpeed(direction: .up, bps: model.liveUpBps)
+                    Spacer()
+                }
+                if model.isManagedDataStale {
+                    StaleDataNote(lastSync: model.lastRouterSync)
+                }
             }
         }
     }
@@ -388,7 +410,9 @@ struct WiFiView: View {
 
     private var unmanagedClientsCard: some View {
         Card(title: "同网无线客户端", icon: "iphone.radiowaves.left.and.right") {
-            Text("当前为非受管公共网络，无法读取接入点（AP）上的其他房客/终端列表。")
+            // 路由器没连上（如密码没设置）时说真实原因，不套用"公共网络"的说法
+            Text(model.routerUnavailableIssue.map { "路由器未连接，无法读取无线客户端列表。\($0.fallbackNote)" }
+                 ?? "当前为非受管公共网络，无法读取接入点（AP）上的其他房客/终端列表。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

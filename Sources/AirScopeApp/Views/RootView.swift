@@ -26,8 +26,7 @@ struct RootView: View {
                     Section {
                         // 设置统一走独立 Settings 窗口（带窗口尺寸/生命周期），不在详情区内嵌
                         Button {
-                            NSApp.activate(ignoringOtherApps: true)
-                            openSettingsAction()
+                            openSettingsWindow(openSettingsAction)
                         } label: {
                             Label("设置", systemImage: "gearshape")
                         }
@@ -98,10 +97,12 @@ struct BrandHeader: View {
                     .minimumScaleFactor(0.85)
                 HStack(spacing: 4) {
                     StatusDot(color: model.statusSummaryTint)
-                    Text(model.statusSummaryLabel)
+                    // 侧栏可以拖得很窄：用短状态并允许折成两行，别把句子截成"本机…"
+                    Text(model.statusSummaryShortLabel)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 0)

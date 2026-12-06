@@ -8,7 +8,7 @@ public enum KeychainStore: Sendable {
     static let service = "com.airscope.app"
     static let account = "router-password"
 
-    public enum KeychainError: Error, CustomStringConvertible {
+    public enum KeychainError: Error, CustomStringConvertible, Sendable {
         case unhandled(OSStatus)
         public var description: String {
             switch self {
@@ -50,15 +50,44 @@ public enum KeychainStore: Sendable {
         guard status == errSecSuccess else { throw KeychainError.unhandled(status) }
     }
 
-    public static func load() -> String? {
+    /// 读取结果。必须区分「没存过」和「存了但当前二进制读不了」：
+    /// 两者的修复动作不同，也都不该被笼统当成"密码为空"去盲目重试。
+    public enum ReadResult: Sendable, Equatable {
+        case password(String)
+        /// 钥匙串里没有这个条目（从未保存，或已被删除）。
+        case notFound
+        /// 条目存在，但 ACL 不信任当前签名的 App 且不允许弹授权框（重新打包后常见）。
+        case accessDenied(OSStatus)
+        /// 其他失败（钥匙串被锁、内容无法解码等）。
+        case failed(OSStatus)
+
+        /// 按 `SecItemCopyMatching` 的状态码归类（不依赖真实钥匙串，可单测）。
+        static func status(_ status: OSStatus) -> ReadResult {
+            switch status {
+            case errSecItemNotFound: .notFound
+            case errSecInteractionNotAllowed, errSecAuthFailed: .accessDenied(status)
+            default: .failed(status)
+            }
+        }
+    }
+
+    public static func read() -> ReadResult {
         var query = baseQuery()
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        guard status == errSecSuccess else { return ReadResult.status(status) }
+        guard let data = result as? Data, let password = String(data: data, encoding: .utf8) else {
+            return .failed(errSecDecode)
+        }
+        return .password(password)
+    }
+
+    public static func load() -> String? {
+        if case .password(let password) = read() { return password }
+        return nil
     }
 
     public static func delete() {

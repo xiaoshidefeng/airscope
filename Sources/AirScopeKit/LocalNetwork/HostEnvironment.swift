@@ -179,9 +179,19 @@ public struct CaptiveSystemHint: Equatable, Sendable {
         self.apiURL = apiURL
     }
 
-    /// 系统已明确观测到门户配置或正在等待用户操作网页认证。
+    /// 系统已明确观测到门户配置，或正在等待用户完成网页认证。
+    ///
+    /// 只认强信号（WaitingOnUI / 门户 API 地址）。**不能拿 `Stage` 当依据**：
+    /// 实测家庭网络也会长期停在 `Evaluate` 而不变成 `Online`，按阶段判定会把家里
+    /// 误判成酒店——自动模式下直接进本机观测，连路由器一次都不试。
     public var indicatesPortalNetwork: Bool {
-        waitingOnUI || apiURL != nil || (stage != nil && stage?.lowercased() != "online")
+        waitingOnUI || apiURL != nil
+    }
+
+    /// 系统的门户探测还没出结论（Evaluate / Probe）：既不能说需要认证，也不能说在线。
+    public var isEvaluating: Bool {
+        guard !waitingOnUI, apiURL == nil, let stage = stage?.lowercased() else { return false }
+        return stage == "evaluate" || stage == "probe"
     }
 }
 

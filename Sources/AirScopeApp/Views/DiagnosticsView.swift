@@ -8,7 +8,7 @@ import AirScopeKit
 struct DiagnosticsView: View {
     @Environment(AppModel.self) private var model
     @State private var data = AppModel.DiagnosticsData()
-    @State private var hasKeychain = false
+    @State private var keychain: KeychainStore.ReadResult = .notFound
 
     var body: some View {
         ScrollView {
@@ -53,7 +53,7 @@ struct DiagnosticsView: View {
 
     private func refresh() async {
         data = await model.loadDiagnosticsData()
-        hasKeychain = KeychainStore.load() != nil
+        keychain = KeychainStore.read()
     }
 
     // MARK: 自检模型
@@ -281,10 +281,14 @@ struct DiagnosticsView: View {
             items.append(CheckItem(name: "路由器连接",
                                    detail: "已连接 · \(info.vendor) \(info.model ?? "")", state: .ok))
         } else {
+            // 带上真实归因（密码没设置 / 不正确 / 连不上…）与技术细节，不再只有笼统的"失败"
+            let issue = model.connectionIssue
             items.append(CheckItem(name: "路由器连接",
-                                   detail: model.connectionState.label, state: .fail))
+                                   detail: issue.map { "\($0.title) · \($0.technicalDetail ?? $0.explanation)" }
+                                       ?? model.connectionState.label,
+                                   state: .fail))
         }
-        if model.status.wanConnected {
+        if model.status.wanConnected, model.connectionState.isLive {
             items.append(CheckItem(name: "WAN 出口",
                                    detail: "\(model.status.wanProto ?? "—") · \(model.status.wanIP ?? "—")", state: .ok))
         } else {
@@ -292,10 +296,15 @@ struct DiagnosticsView: View {
         }
         if model.useMock {
             items.append(CheckItem(name: "管理密码", detail: "Mock 模式无需密码", state: .ok))
-        } else if hasKeychain {
-            items.append(CheckItem(name: "管理密码", detail: "已存入 Keychain", state: .ok))
         } else {
-            items.append(CheckItem(name: "管理密码", detail: "未保存，请在设置中填写", state: .warn))
+            // 区分「没存」与「存了但读不出来」：后者多半是重新打包后签名变了
+            let (detail, state): (String, CheckItem.State) = switch keychain {
+            case .password: ("已存入 Keychain", .ok)
+            case .notFound: ("未保存，请在设置中填写", .warn)
+            case .accessDenied: ("钥匙串拒绝访问（App 重新签名后常见），请在设置中重新保存密码", .warn)
+            case .failed: ("钥匙串读取失败，请在设置中重新保存密码", .warn)
+            }
+            items.append(CheckItem(name: "管理密码", detail: detail, state: state))
         }
         items.append(CheckItem(name: "本地数据库",
                                detail: model.hasStore ? "SQLite 正常" : "未打开，历史数据不可用",

@@ -208,6 +208,30 @@ struct LocalNetworkSnapshotTests {
         #expect(!home.isLikelyPublicNetwork)
     }
 
+    @Test("系统门户阶段停在 Evaluate 但没有强信号：不算门户网络（家庭网络实测如此）")
+    func evaluatingStageIsNotPortal() {
+        // 回归：按「Stage != Online」判定会让家庭网络被当成酒店，
+        // 自动模式下连路由器一次都不试
+        let home = LocalNetworkSnapshot(
+            primaryInterface: "en0",
+            isWiFi: true,
+            localIPv4: "192.168.1.101",
+            subnetMask: "255.255.255.0",
+            gatewayIP: "192.168.1.1",
+            captiveHint: CaptiveSystemHint(stage: "Evaluate", waitingOnUI: false)
+        )
+        #expect(home.captiveHint?.indicatesPortalNetwork == false)
+        #expect(home.captiveHint?.isEvaluating == true)
+        #expect(!home.isLikelyPublicNetwork)
+        #expect(home.matchesConfiguredRouterHost("192.168.1.1") == .sameGateway)
+
+        // 等待用户登录 / 下发门户 API 才是强信号
+        #expect(CaptiveSystemHint(stage: "Evaluate", waitingOnUI: true).indicatesPortalNetwork)
+        #expect(CaptiveSystemHint(stage: "Online",
+                                 apiURL: URL(string: "https://portal.example/api")).indicatesPortalNetwork)
+        #expect(!CaptiveSystemHint(stage: "Online").isEvaluating)
+    }
+
     @Test("安全体检：开放 Wi-Fi + 随机 MAC → 高风险与良好项并存")
     func securityChecksOpenWiFi() {
         let snap = LocalNetworkSnapshot.simulatedHotelDemo()

@@ -72,13 +72,18 @@ struct OverviewView: View {
         let state = model.effectiveCaptiveState
         let snap = model.localNetwork
         let reason = model.monitoringMode.unmanagedReason
+        // 原因是"路由器没连上"（如密码没设置）时，头部必须点明，不能只报"外网已通"
+        let routerIssue: ConnectionIssue? = if case .routerUnavailable(let issue)? = reason { issue } else { nil }
+        let connected = snap?.isConnectedToLAN == true
         return Card(title: "当前网络（本机观测模式）", icon: "wifi") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 14) {
-                    unmanagedStatusIconBlock(state: state, connected: snap?.isConnectedToLAN == true)
+                    unmanagedStatusIconBlock(state: state, connected: connected,
+                                             routerDisconnected: routerIssue != nil)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Text(unmanagedHeroTitle(state: state, connected: snap?.isConnectedToLAN == true))
+                            Text(unmanagedHeroTitle(state: state, connected: connected,
+                                                    routerDisconnected: routerIssue != nil))
                                 .font(.title3.weight(.semibold))
                             if let ms = model.internetProbe.latencyMs, state.isOnline {
                                 Chip(text: String(format: "外网 %.0f ms", ms), systemImage: "globe")
@@ -171,6 +176,17 @@ struct OverviewView: View {
 
                     Spacer()
 
+                    // 凭据问题的修复入口是主按钮：比"连回路由器"更可能一步解决
+                    if let routerIssue, routerIssue.fix == .enterPassword {
+                        Button {
+                            openSettings()
+                        } label: {
+                            Label(routerIssue.actionTitle, systemImage: "key")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+
                     Button {
                         model.tryReconnectManagedRouter()
                     } label: {
@@ -179,14 +195,27 @@ struct OverviewView: View {
                     .controlSize(.small)
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
-                    .help("回到已配置路由器所在网络时可手动立即重连（当前配置：\(model.currentHost)）")
+                    .disabled(model.isConnectingToRouter)
+                    .help("立即尝试连接已配置的路由器（当前配置：\(model.currentHost)）")
                 }
             }
         }
     }
 
-    private func unmanagedHeroTitle(state: CaptivePortalState, connected: Bool) -> String {
+    private func openSettings() {
+        openSettingsWindow(openSettingsAction)
+    }
+
+    private func unmanagedHeroTitle(state: CaptivePortalState, connected: Bool,
+                                    routerDisconnected: Bool) -> String {
         guard connected else { return "本机未接入网络" }
+        if routerDisconnected {
+            switch state {
+            case .online: return "路由器未连接 · 外网已通"
+            case .offline: return "路由器未连接 · 外网暂不可达"
+            case .captiveRequired, .unknown: return "路由器未连接 · 本机观测中"
+            }
+        }
         switch state {
         case .captiveRequired: return "需要网页认证后才能上网"
         case .online: return "外网已通 · 本机观测中"
@@ -196,17 +225,20 @@ struct OverviewView: View {
     }
 
     @ViewBuilder
-    private func unmanagedStatusIconBlock(state: CaptivePortalState, connected: Bool) -> some View {
+    private func unmanagedStatusIconBlock(state: CaptivePortalState, connected: Bool,
+                                          routerDisconnected: Bool = false) -> some View {
         let tint: Color = {
             guard connected else { return .red }
             if state.needsLogin { return Theme.warn }
             if case .offline = state { return Theme.warn }
+            if routerDisconnected { return Theme.warn }
             return state.isOnline ? Theme.online : Theme.down
         }()
         let symbol: String = {
             guard connected else { return "wifi.slash" }
             if state.needsLogin { return "lock.open.trianglebadge.exclamationmark" }
             if case .offline = state { return "wifi.exclamationmark" }
+            if routerDisconnected { return "wifi.router" }
             return state.isOnline ? "globe" : "laptopcomputer"
         }()
         ZStack {
@@ -390,7 +422,7 @@ struct OverviewView: View {
 
     // MARK: - 受管路由器概览区块（原样保留）
 
-    /// 网络状态 hero：状态图标块 + 连接描述 + WAN 元信息 + 内嵌修复动作。
+    /// 网络状态 hero：状态图标块 + 连接描述 + WAN 元信息；连不上时内嵌归因与修复入口。
     private var connectionCard: some View {
         Card(title: "网络状态", icon: "gauge.with.needle") {
             VStack(alignment: .leading, spacing: 12) {
@@ -403,19 +435,9 @@ struct OverviewView: View {
                             Text("\(info.vendor) \(info.model ?? "") · \(info.firmwareVersion ?? "")")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                        } else if case .failed(let msg) = model.connectionState {
-                            Text(msg)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
-                        // 连不上时给到真实原因（超时/拒绝/密码错），不再只有笼统的"无法连接"
-                        if let err = model.lastPollError, !model.connectionState.isLive {
-                            Text(err)
-                                .font(.caption2)
-                                .foregroundStyle(Theme.warn)
-                                .lineLimit(2)
-                        }
-                        if let uptime = model.status.uptimeSeconds {
+                        // 运行时长来自上一轮数据：断连后不再当作当前状态展示
+                        if model.connectionState.isLive, let uptime = model.status.uptimeSeconds {
                             Text("路由器已运行 \(Duration.seconds(uptime).formatted(.units(width: .narrow)))")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
@@ -423,39 +445,21 @@ struct OverviewView: View {
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
-                        if let wanIP = model.status.wanIP, model.status.wanConnected {
+                        if let wanIP = model.status.wanIP, model.status.wanConnected, !model.isManagedDataStale {
                             Chip(text: wanIP, systemImage: "globe")
                         }
-                        if let sync = model.lastSync {
-                            Text("同步于 \(sync.formatted(.dateTime.hour().minute().second()))")
+                        if let sync = model.lastRouterSync {
+                            Text("\(model.isManagedDataStale ? "最后同步" : "同步于") \(Fmt.syncStamp(sync))")
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(model.isManagedDataStale ? AnyShapeStyle(Theme.warn) : AnyShapeStyle(.tertiary))
                         }
                     }
                 }
-                if !model.connectionState.isLive && !model.useMock {
-                    HStack(spacing: 10) {
-                        Button {
-                            model.restart()
-                        } label: {
-                            Label("重连", systemImage: "arrow.clockwise")
-                        }
-                        .controlSize(.small)
-                        Button {
-                            NSApp.activate(ignoringOtherApps: true)
-                            openSettingsAction()
-                        } label: {
-                            Label("检查设置", systemImage: "gearshape")
-                        }
-                        .controlSize(.small)
-                        Button {
-                            model.setModePreference(.localOnly)
-                        } label: {
-                            Label("切为本机观测", systemImage: "laptopcomputer")
-                        }
-                        .controlSize(.small)
-                        Spacer()
-                    }
+                // 连不上时给出真实归因（密码没设置 / 不正确 / 连不上…）、已持续多久与修复入口；
+                // 卡片标题已是 issue.title，横幅里不再重复
+                if let issue = model.connectionIssue, !model.connectionState.isLive, !model.useMock {
+                    RouterIssueView(issue: issue, showsTitle: false, onOpenSettings: openSettings,
+                                    onUseLocalOnly: { model.setModePreference(.localOnly) })
                 }
             }
         }
@@ -477,15 +481,16 @@ struct OverviewView: View {
 
     private var devicesCard: some View {
         Card(title: "设备", icon: "laptopcomputer.and.iphone", trailing: { MoreLink(page: .devices) }) {
+            // 受管数据过期时计数显示「—」：断连前的"5 在线"不是现在的状态
             HStack(alignment: .center, spacing: 22) {
                 MiniStat(icon: "checkmark.circle.fill", tint: Theme.online,
-                         value: model.onlineCount, label: "在线")
+                         value: model.isManagedDataStale ? nil : model.onlineCount, label: "在线")
                 Divider().frame(height: 30)
                 MiniStat(icon: "moon.circle.fill", tint: .secondary,
-                         value: model.offlineCount, label: "离线")
+                         value: model.isManagedDataStale ? nil : model.offlineCount, label: "离线")
                 Divider().frame(height: 30)
                 MiniStat(icon: "person.crop.circle.badge.clock", tint: Theme.warn,
-                         value: guestCount, label: "访客")
+                         value: model.isManagedDataStale ? nil : guestCount, label: "访客")
                 Spacer()
             }
         }
@@ -495,9 +500,13 @@ struct OverviewView: View {
         Card(title: "实时流量 (WAN)", icon: "arrow.up.arrow.down", trailing: { MoreLink(page: .traffic) }) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top, spacing: 26) {
-                    HeroSpeed(direction: .down, bps: model.totalDown)
-                    HeroSpeed(direction: .up, bps: model.totalUp)
+                    // 数据过期时为 nil → 显示「—」，不把断连前冻结的旧速率当实时值
+                    HeroSpeed(direction: .down, bps: model.liveDownBps)
+                    HeroSpeed(direction: .up, bps: model.liveUpBps)
                     Spacer()
+                }
+                if model.isManagedDataStale {
+                    StaleDataNote(lastSync: model.lastRouterSync)
                 }
                 Text("累计计数器此路由器不支持，图表为运行期观测")
                     .font(.caption2)
@@ -509,6 +518,9 @@ struct OverviewView: View {
     /// 活跃设备：图标块 + 名称 + 占 WAN 比重条（相对列表内峰值）+ 速率。
     private var activeDevicesCard: some View {
         Card(title: "活跃设备", icon: "dot.radiowaves.left.and.right", trailing: { MoreLink(page: .devices) }) {
+            if model.isManagedDataStale {
+                StaleDataNote(lastSync: model.lastRouterSync)
+            }
             if model.topTrafficDevices.isEmpty {
                 Text(model.connectionState.isLive ? "正在等待扫描…" : "未连接路由器")
                     .font(.callout)
@@ -530,7 +542,8 @@ struct OverviewView: View {
                                     .frame(width: 110)
                             }
                             Spacer()
-                            SpeedPair(down: record.device.downloadSpeed, up: record.device.uploadSpeed)
+                            SpeedPair(down: model.isManagedDataStale ? nil : record.device.downloadSpeed,
+                                      up: model.isManagedDataStale ? nil : record.device.uploadSpeed)
                                 .font(.caption.monospacedDigit())
                         }
                     }
@@ -566,11 +579,11 @@ struct OverviewView: View {
         }
     }
 
-    /// 迷你统计块：图标块 + 数字 + 标签（设备卡三联用）。
+    /// 迷你统计块：图标块 + 数字 + 标签（设备卡三联用）。value 为 nil 时显示「—」（数据过期）。
     private struct MiniStat: View {
         let icon: String
         let tint: Color
-        let value: Int
+        let value: Int?
         let label: String
 
         var body: some View {
@@ -584,7 +597,7 @@ struct OverviewView: View {
                 }
                 .frame(width: 28, height: 28)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("\(value)")
+                    Text(value.map(String.init) ?? "—")
                         .font(.system(size: 20, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText())
@@ -604,8 +617,9 @@ struct OverviewView: View {
     /// 标题如实反映缓冲区内的数据跨度（重启后从零积累，不谎称 30 分钟）。
     private var trendTitle: String {
         let points = model.wanHistory.all
-        guard let first = points.first?.at else { return "下行趋势" }
-        let minutes = Int(Date().timeIntervalSince(first) / 60)
+        guard let first = points.first?.at, let last = points.last?.at else { return "下行趋势" }
+        // 跨度算到最后一个采样点为止：断连后缓冲区不再增长，不能随墙钟把 5 分钟说成"最近 6 天"
+        let minutes = Int(last.timeIntervalSince(first) / 60)
         if minutes >= 1 { return "下行趋势（最近 \(minutes) 分钟）" }
         return "下行趋势（数据积累中，\(points.count) 个采样点）"
     }
