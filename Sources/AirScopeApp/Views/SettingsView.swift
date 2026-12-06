@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage("useMock") private var useMock = false
     @AppStorage("monitoringMode") private var monitoringModeRaw = MonitoringModePreference.auto.rawValue
     @AppStorage("enableCaptiveProbe") private var enableCaptiveProbe = true
+    @AppStorage("menuBarTrafficStyle") private var menuBarTrafficStyle = MenuBarTrafficStyle.devices.rawValue
 
     @State private var password = ""
     // Keychain 读取绝不能在视图初始化期同步做：ACL 不信任当前二进制时
@@ -21,6 +22,10 @@ struct SettingsView: View {
 
     private var selectedMode: MonitoringModePreference {
         MonitoringModePreference(rawValue: monitoringModeRaw) ?? .auto
+    }
+
+    private var selectedTrafficStyle: MenuBarTrafficStyle {
+        MenuBarTrafficStyle(rawValue: menuBarTrafficStyle) ?? .devices
     }
 
     var body: some View {
@@ -121,6 +126,17 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("菜单栏") {
+                Picker("流量显示", selection: $menuBarTrafficStyle) {
+                    ForEach(MenuBarTrafficStyle.allCases) { style in
+                        Text(style.label).tag(style.rawValue)
+                    }
+                }
+                Text(selectedTrafficStyle.caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("通用") {
                 Toggle("登录时启动 AirScope", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in
@@ -164,6 +180,7 @@ struct SettingsView: View {
                         model.pollInterval = pollInterval
                         model.modePreference = selectedMode
                         model.enableCaptiveProbe = enableCaptiveProbe
+                        model.menuBarTrafficStyle = selectedTrafficStyle
                         model.restart()
                     }
                     .buttonStyle(.borderedProminent)

@@ -147,7 +147,12 @@ struct AirScopeApp: App {
                 .environment(model)
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: model.menuBarSymbol)
+                if model.showsMenuBarTrafficArrows {
+                    MenuBarTrafficArrows()
+                }
+                if model.showsMenuBarStatusSymbol {
+                    Image(systemName: model.menuBarSymbol)
+                }
                 if !model.menuBarLabel.isEmpty {
                     Text(model.menuBarLabel)
                         .monospacedDigit()

@@ -29,6 +29,24 @@ struct TrafficMathTests {
         #expect(abs(r.down - 200) < 0.001)
     }
 
+    // MARK: 实时会话积分（单步）
+
+    @Test("单步积分：速率 × 时间差；首样本/断流缺口/倒序都不计入")
+    func stepBytes() {
+        let t0 = Date(timeIntervalSince1970: 2_000_000)
+        // 首个样本没有前序时刻：不计入
+        #expect(TrafficMath.stepBytes(from: nil, to: t0, rateBps: 100) == nil)
+        // 3s × 100 B/s = 300 字节
+        #expect(TrafficMath.stepBytes(from: t0, to: t0.addingTimeInterval(3), rateBps: 100) == 300)
+        // 四舍五入：30s × 3.33 B/s = 99.9 → 100
+        #expect(TrafficMath.stepBytes(from: t0, to: t0.addingTimeInterval(30), rateBps: 3.33) == 100)
+        // 超过 gapLimit（睡眠/断连恢复）：不计入，由调用方推进起点
+        #expect(TrafficMath.stepBytes(from: t0, to: t0.addingTimeInterval(301), rateBps: 100) == nil)
+        #expect(TrafficMath.stepBytes(from: t0, to: t0.addingTimeInterval(300), rateBps: 100) == 30_000)
+        // 倒序（时钟回拨）：不计入
+        #expect(TrafficMath.stepBytes(from: t0, to: t0.addingTimeInterval(-5), rateBps: 100) == nil)
+    }
+
     // MARK: 小时分桶
 
     @Test("小时分桶：跨小时样本按中点归桶")

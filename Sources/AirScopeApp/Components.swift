@@ -71,6 +71,15 @@ enum Fmt {
         return "\(b)B"
     }
 
+    /// 菜单栏极简累计字节（`1.2G` / `340M` / `52K`，十进制，与 compactBps 同风格）。
+    static func compactBytes(_ bytes: Int64) -> String {
+        let b = max(0, bytes)
+        if b >= 1_000_000_000 { return String(format: "%.1fG", Double(b) / 1_000_000_000) }
+        if b >= 1_000_000 { return String(format: "%.0fM", Double(b) / 1_000_000) }
+        if b >= 1_000 { return String(format: "%.0fK", Double(b) / 1_000) }
+        return "\(b)B"
+    }
+
     /// 剩余时长（DHCP 租约 / 门户认证有效期，如 `42 分钟` / `5 小时 20 分`）。
     static func remaining(_ seconds: TimeInterval) -> String {
         let s = Int(max(0, seconds).rounded())
@@ -165,6 +174,29 @@ struct StatusDot: View {
         Circle()
             .fill(color)
             .frame(width: 8, height: 8)
+    }
+}
+
+/// 菜单栏实时上下行指示：↓下行蓝 / ↑上行绿，速率 ≥1KB/s 的方向点亮，空闲置灰。
+/// 数据断供（断连/过期）时整组隐藏（AppModel.showsMenuBarTrafficArrows 决定）。
+struct MenuBarTrafficArrows: View {
+    @Environment(AppModel.self) private var model
+
+    private var downActive: Bool { (model.menuBarLiveTraffic?.down ?? 0) >= 1_000 }
+    private var upActive: Bool { (model.menuBarLiveTraffic?.up ?? 0) >= 1_000 }
+
+    var body: some View {
+        HStack(spacing: 1) {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(downActive ? AnyShapeStyle(Theme.down) : AnyShapeStyle(.tertiary))
+            Image(systemName: "arrow.up")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(upActive ? AnyShapeStyle(Theme.up) : AnyShapeStyle(.tertiary))
+        }
+        .animation(Theme.motion, value: downActive)
+        .animation(Theme.motion, value: upActive)
+        .accessibilityLabel("实时上下行")
     }
 }
 

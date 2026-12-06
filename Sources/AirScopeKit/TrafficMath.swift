@@ -25,6 +25,16 @@ public enum TrafficMath {
         return (up, down)
     }
 
+    /// 实时会话积分的单步推进：上一采样时刻 → 当前速率 × 时间差。
+    /// 首个样本（无前序时刻）、负间隔、超过 gapLimit 的间隔（睡眠/断连恢复）
+    /// 都返回 nil——缺口不补不猜，与历史统计共用同一个断流判定。
+    public static func stepBytes(from previousAt: Date?, to now: Date, rateBps: Double) -> Int64? {
+        guard let previousAt else { return nil }
+        let dt = now.timeIntervalSince(previousAt)
+        guard dt > 0, dt <= gapLimit else { return nil }
+        return Int64((rateBps * dt).rounded())
+    }
+
     /// 按自然小时分桶积分 → 每小时字节数（升序）。跨小时的一对样本
     /// 以其中点所属小时归桶（近似，展示够用）。
     public static func hourlyTotals(

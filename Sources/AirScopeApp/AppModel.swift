@@ -51,6 +51,34 @@ enum MonitoringModePreference: String, CaseIterable, Identifiable {
     }
 }
 
+/// 菜单栏图标旁的流量显示内容（设置页可选）。
+enum MenuBarTrafficStyle: String, CaseIterable, Identifiable {
+    case devices
+    case speed
+    case sessionTotal
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .devices: "在线设备数"
+        case .speed: "实时速率"
+        case .sessionTotal: "会话累计"
+        }
+    }
+
+    var caption: String {
+        switch self {
+        case .devices:
+            "图标旁显示当前在线设备数（默认）"
+        case .speed:
+            "图标旁实时显示 ↓下行 / ↑上行 速率"
+        case .sessionTotal:
+            "图标旁显示本次运行累计的 ↓↑流量：受管模式为 WAN 速率观测积分，本机观测模式为本机网卡会话计数。此路由器固件不提供全天累计计数器"
+        }
+    }
+}
+
 /// 切入非受管（本机观测）模式的原因。
 enum UnmanagedReason: Equatable {
     case userSelected
@@ -189,6 +217,11 @@ final class AppModel {
     var isConnectingToRouter: Bool { inFlightRouterRequests > 0 }
     /// 每台设备会话内累计流量（display 用）。
     private(set) var deviceTotals: [String: TrafficAccumulator.Total] = [:]
+    /// 受管 WAN 会话累计（App 启动以来的速率积分，字节）。路由器固件无累计计数器，
+    /// 由每轮 WAN 速率 × 间隔积分；睡眠/断连造成的缺口不补（TrafficMath.stepBytes）。
+    private(set) var sessionWanDownBytes: Int64 = 0
+    private(set) var sessionWanUpBytes: Int64 = 0
+    private var lastWanSampleAt: Date?
 
     // MARK: 对 UI 发布的状态（非受管 / 公共 Wi-Fi 本机观测）
 
@@ -228,6 +261,11 @@ final class AppModel {
     var enableCaptiveProbe: Bool = {
         if UserDefaults.standard.object(forKey: "enableCaptiveProbe") == nil { return true }
         return UserDefaults.standard.bool(forKey: "enableCaptiveProbe")
+    }()
+    /// 菜单栏图标旁显示什么（设备数 / 实时速率 / 会话累计）。
+    var menuBarTrafficStyle: MenuBarTrafficStyle = {
+        let raw = UserDefaults.standard.string(forKey: "menuBarTrafficStyle") ?? ""
+        return MenuBarTrafficStyle(rawValue: raw) ?? .devices
     }()
 
     /// 开发验收钩子：`-simulateHotel 1` 模拟未认证酒店 Wi-Fi；`-simulateHotelOnline 1` 模拟已认证酒店 Wi-Fi。
@@ -684,6 +722,10 @@ final class AppModel {
         let down = Double(newStatus.wanDownloadBps ?? 0)
         let up = Double(newStatus.wanUploadBps ?? 0)
         wanHistory.append(.init(at: now, downBps: down, upBps: up))
+        // 受管 WAN 会话累计：速率 × 轮询间隔；缺口（睡眠/断连）不计入，起点照常推进
+        sessionWanDownBytes += TrafficMath.stepBytes(from: lastWanSampleAt, to: now, rateBps: down) ?? 0
+        sessionWanUpBytes += TrafficMath.stepBytes(from: lastWanSampleAt, to: now, rateBps: up) ?? 0
+        lastWanSampleAt = now
 
         var totals = deviceTotals
         var accs = accumulators
@@ -787,6 +829,25 @@ final class AppModel {
         isUnmanagedMode ? localHistory.all : wanHistory.all
     }
 
+    /// 菜单栏实时速率数据源：受管= WAN（数据过期为 nil），本机观测= 网卡。
+    var menuBarLiveTraffic: (down: Int64, up: Int64)? {
+        if isUnmanagedMode {
+            guard let t = localTraffic else { return nil }
+            return (t.downBps, t.upBps)
+        }
+        guard connectionState.isLive, !isManagedDataStale else { return nil }
+        return (totalDown, totalUp)
+    }
+
+    /// 菜单栏会话累计数据源：受管= WAN 积分（断连期间冻结但如实显示），本机观测= 网卡会话计数。
+    var menuBarSessionTotals: (down: Int64, up: Int64)? {
+        if isUnmanagedMode {
+            guard let t = localTraffic else { return nil }
+            return (t.sessionDownBytes, t.sessionUpBytes)
+        }
+        return (sessionWanDownBytes, sessionWanUpBytes)
+    }
+
     /// 菜单栏图标三态（兼容受管与非受管公共网络）。
     var menuBarSymbol: String {
         if isUnmanagedMode {
@@ -801,17 +862,50 @@ final class AppModel {
         return "wifi.slash"
     }
 
-    /// 菜单栏图标右侧紧凑文案：受管显示在线设备数；非受管显示"认证"或实时本机下行速率。
+    /// 菜单栏图标右侧紧凑文案。设备数 / 实时速率 / 会话累计由设置（menuBarTrafficStyle）决定；
+    /// 断连与数据过期时一律不显示数值，只留断连图标。
     var menuBarLabel: String {
         if isUnmanagedMode {
             guard localNetwork?.isConnectedToLAN == true else { return "" }
             if effectiveCaptiveState.needsLogin { return "认证" }
-            let down = localTraffic?.downBps ?? 0
-            if down >= 10_000 { return Fmt.compactBps(down) }
-            return "本机"
+            switch menuBarTrafficStyle {
+            case .devices:
+                // 原行为：有可观下行时显示下行速率，否则显示"本机"
+                let down = localTraffic?.downBps ?? 0
+                return down >= 10_000 ? Fmt.compactBps(down) : "本机"
+            case .speed:
+                return menuBarLiveTraffic.map { "↓\(Fmt.compactBps($0.down)) ↑\(Fmt.compactBps($0.up))" } ?? ""
+            case .sessionTotal:
+                return menuBarSessionTotals.map { "↓\(Fmt.compactBytes($0.down)) ↑\(Fmt.compactBytes($0.up))" } ?? ""
+            }
         }
-        // 断连久了设备数只是旧快照：不再显示，菜单栏只留断连图标
-        return isManagedDataStale ? "" : "\(onlineCount)"
+        guard connectionState.isLive, !isManagedDataStale else { return "" }
+        switch menuBarTrafficStyle {
+        case .devices: return "\(onlineCount)"
+        case .speed:
+            return menuBarLiveTraffic.map { "↓\(Fmt.compactBps($0.down)) ↑\(Fmt.compactBps($0.up))" } ?? ""
+        case .sessionTotal:
+            return menuBarSessionTotals.map { "↓\(Fmt.compactBytes($0.down)) ↑\(Fmt.compactBytes($0.up))" } ?? ""
+        }
+    }
+
+    /// 是否在菜单栏显示 wifi 状态符号。选中速率/会话累计且数据正常时，上下行箭头
+    /// 本身就是"在线且在动"的指示，不再重复放 wifi 图标；异常态（断连/待认证/过期）必须显示。
+    var showsMenuBarStatusSymbol: Bool {
+        if isUnmanagedMode {
+            guard localNetwork?.isConnectedToLAN == true else { return true }
+            if effectiveCaptiveState.needsLogin { return true }
+            return menuBarTrafficStyle == .devices
+        }
+        guard connectionState.isLive, !isManagedDataStale else { return true }
+        return menuBarTrafficStyle == .devices
+    }
+
+    /// 是否显示实时上下行指示箭头：有实时数据时显示；待网页认证时不显示（让位给认证状态）。
+    var showsMenuBarTrafficArrows: Bool {
+        guard menuBarLiveTraffic != nil else { return false }
+        if isUnmanagedMode && effectiveCaptiveState.needsLogin { return false }
+        return true
     }
 
     var topTrafficDevices: [DeviceRegistry.Record] {
