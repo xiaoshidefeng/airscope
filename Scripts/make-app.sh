@@ -25,6 +25,15 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BUILD_DIR/AirScopeApp" "$APP_DIR/Contents/MacOS/$APP_NAME"
 
+# SPM 资源包（logo.png 所在）。缺了它 Bundle.module 指向不存在的路径：
+# BrandMark 回退为符号占位，新 UI 首次渲染就触碰该缺失路径。
+RESOURCE_BUNDLE="$BUILD_DIR/AirScope_AirScopeApp.bundle"
+if [ -d "$RESOURCE_BUNDLE" ]; then
+    cp -R "$RESOURCE_BUNDLE" "$APP_DIR/Contents/Resources/"
+else
+    echo "⚠ 未找到资源包 $RESOURCE_BUNDLE，logo 将回退为符号占位" >&2
+fi
+
 # 图标：logo.png → iconset → icns（macOS 14+ 支持单尺寸 1024 也可以，但 iconutil 最稳）
 if [ -f "Resources/logo.png" ]; then
     ICONSET="build/AppIcon.iconset"
